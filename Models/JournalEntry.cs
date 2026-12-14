@@ -8,9 +8,14 @@ namespace MicronIISSSLManager.Models;
 /// </summary>
 public sealed class JournalEntry
 {
-    /// <summary>Time of the change in UTC, so an audit on another time zone reads it the same way.</summary>
+    /// <summary>Time of the change. New entries write UTC; see <see cref="TimeZone"/>.</summary>
     [Browsable(false)]
     public DateTime Time { get; init; }
+
+    [DisplayName("Time")]
+    public string TimeText => TimeZone.Equals("UTC", StringComparison.OrdinalIgnoreCase)
+        ? Time.ToString("yyyy-MM-dd HH:mm:ss") + " UTC"
+        : Time.ToString("yyyy-MM-dd HH:mm:ss") + " (zone not recorded)";
 
     [DisplayName("Action")]
     public string Action { get; init; } = "";
@@ -23,6 +28,13 @@ public sealed class JournalEntry
 
     [DisplayName("Verification")]
     public string Verification { get; init; } = "";
+
+    /// <summary>
+    /// Zone the time was written in. Older entries have no value: the field did not exist, so the
+    /// zone cannot be known and the view says so instead of guessing.
+    /// </summary>
+    [DisplayName("Time zone")]
+    public string TimeZone { get; init; } = "";
 
     /// <summary>Succeeded or Failed.</summary>
     [DisplayName("Result")]
@@ -41,7 +53,4 @@ public sealed class JournalEntry
     /// <summary>SHA-256 of this entry and <see cref="PrevHash"/>.</summary>
     [Browsable(false)]
     public string Hash { get; set; } = "";
-
-    [DisplayName("Time (UTC)")]
-    public string TimeText => Time.ToString("yyyy-MM-dd HH:mm:ss") + " UTC";
 }

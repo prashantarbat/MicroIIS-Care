@@ -37,6 +37,8 @@ public sealed class ChangeJournalServiceTests
             Assert.Equal("Succeeded", entry.Result);
             Assert.NotEqual(default, entry.Time);
             Assert.Equal(Environment.MachineName, entry.Machine);
+            Assert.Equal("UTC", entry.TimeZone);
+            Assert.EndsWith(" UTC", entry.TimeText);
         }
         finally
         {
@@ -62,6 +64,53 @@ public sealed class ChangeJournalServiceTests
             ChangeJournalService.FilePath = original;
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
         }
+    }
+
+    [Fact]
+    public void AnEntryWithoutAZoneDoesNotClaimToBeUtc()
+    {
+        var legacy = new JournalEntry
+        {
+            Time = new DateTime(2026, 1, 2, 3, 4, 5),
+            Action = "Certificate assignment",
+            TimeZone = ""
+        };
+
+        Assert.Equal("2026-01-02 03:04:05 (zone not recorded)", legacy.TimeText);
+    }
+
+    [Fact]
+    public void AddingTheZoneFieldKeepsTheOlderChainValid()
+    {
+        // Older entries were written before the zone field existed. Their hash still covers the
+        // same fields, so a file that mixes old and new entries verifies as one chain.
+        var old = new JournalEntry
+        {
+            Time = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+            Action = "CCS enable",
+            Target = "D:\\CCS",
+            User = "ops",
+            Machine = "WEB01",
+            Result = "Succeeded",
+            TimeZone = ""
+        };
+        old.Hash = ChangeJournalService.ComputeHash(old);
+
+        var current = new JournalEntry
+        {
+            Time = new DateTime(2026, 1, 2, 4, 4, 5, DateTimeKind.Utc),
+            Action = "CCS disable",
+            Target = "D:\\CCS",
+            User = "ops",
+            Machine = "WEB01",
+            Result = "Succeeded",
+            TimeZone = "UTC",
+            PrevHash = old.Hash
+        };
+        current.Hash = ChangeJournalService.ComputeHash(current);
+
+        Assert.Equal(current.Hash, ChangeJournalService.ComputeHash(current));
+        Assert.Equal(old.Hash, current.PrevHash);
     }
 
     [Fact]
@@ -133,10 +182,11 @@ public sealed class ChangeJournalServiceTests
         var csv = ChangeJournalService.ToCsv(entries);
         var lines = csv.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
 
-        Assert.StartsWith("Time,Action,Target,Detail,Verification,Result,User,Machine", lines[0]);
+        Assert.StartsWith("Time,TimeZone,Action,Target,Detail,Verification,Result,User,Machine", lines[0]);
         Assert.Contains("\"Shop, portal\"", lines[1]);
         Assert.Contains("\"Assigned \"\"ABCD\"\" to Shop.\"", lines[1]);
-        Assert.StartsWith("2026-12-14 09:30:00", lines[1]);
+        Assert.StartsWith("2026-12-14 09:30:00 (zone not recorded)", lines[1]);
+        Assert.Contains("(not recorded)", lines[1]);
     }
 
     [Fact]

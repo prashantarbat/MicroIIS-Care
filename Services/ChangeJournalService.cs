@@ -41,6 +41,7 @@ public static class ChangeJournalService
                     Result = succeeded ? "Succeeded" : "Failed",
                     User = Environment.UserName,
                     Machine = Environment.MachineName,
+                    TimeZone = "UTC",
                     PrevHash = prevHash
                 };
                 entry.Hash = ComputeHash(entry);
@@ -114,6 +115,10 @@ public static class ChangeJournalService
         return (true, -1, $"All {entries.Count} journal entr{(entries.Count == 1 ? "y is" : "ies are")} intact.");
     }
 
+    /// <summary>
+    /// Time zone is deliberately not part of the hash: entries written before the field existed
+    /// must still verify, and the field only describes how to read the time.
+    /// </summary>
     public static string ComputeHash(JournalEntry entry)
     {
         var text = string.Join("|", new[]
@@ -146,11 +151,13 @@ public static class ChangeJournalService
     public static string ToCsv(IReadOnlyList<JournalEntry> entries)
     {
         var text = new StringBuilder();
-        text.AppendLine("Time,Action,Target,Detail,Verification,Result,User,Machine,PrevHash,Hash");
+        text.AppendLine("Time,TimeZone,Action,Target,Detail,Verification,Result,User,Machine,PrevHash,Hash");
         foreach (var entry in entries)
             text.AppendLine(string.Join(",", new[]
             {
-                entry.TimeText, entry.Action, entry.Target, entry.Detail,
+                entry.TimeText,
+                entry.TimeZone.Length > 0 ? entry.TimeZone : "(not recorded)",
+                entry.Action, entry.Target, entry.Detail,
                 entry.Verification, entry.Result, entry.User, entry.Machine,
                 entry.PrevHash, entry.Hash
             }.Select(Escape)));
