@@ -24,6 +24,7 @@ public sealed partial class MainForm
     private readonly Button _convertSslMode = new();
     private readonly Button _restartSite = new();
     private readonly Button _auditProtocols = new();
+    private readonly Button _hardenTls = new();
     private readonly Button _syncHttpSys = new();
     private readonly Button _deleteOrphanMapping = new();
     private readonly DataGridView _plainHttpGrid = new();
@@ -63,8 +64,9 @@ public sealed partial class MainForm
         _convertSslMode.Text = "Convert SSL mode…"; _convertSslMode.Click += (_, _) => ConvertSelectedSslMode();
         _restartSite.Text = "Restart IIS site…"; _restartSite.Click += (_, _) => RestartSelectedSite();
         _auditProtocols.Text = "Audit TLS / Ciphers…"; _auditProtocols.Click += (_, _) => AuditSelectedBindingTls();
+        _hardenTls.Text = "Harden TLS…"; _hardenTls.Click += (_, _) => OpenTlsHardening();
         var bindDetailsBtn = new Button { Text = "Certificate details…" }; bindDetailsBtn.Click += (_, _) => InspectSelectedBindingCert();
-        var bindBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _convertSslMode, _restartSite, _auditProtocols, bindDetailsBtn);
+        var bindBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _convertSslMode, _restartSite, _auditProtocols, bindDetailsBtn, _hardenTls);
         _bindTab.Controls.Add(_bindings);
         _bindTab.Controls.Add(bindFilterBar);
         _bindTab.Controls.Add(bindBanner);

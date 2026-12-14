@@ -236,6 +236,7 @@ public sealed partial class MainForm : Form
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify TLS (&SNI) — All Bindings", Keys.None, (_, _) => VerifyTlsAll()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify &Selected Binding", Keys.None, (_, _) => VerifySelectedBinding()));
         viewMenu.DropDownItems.Add(MakeMenuItem("&Audit TLS Protocols & Ciphers (Selected)…", Keys.None, (_, _) => AuditSelectedBindingTls()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&Harden TLS (SCHANNEL)…", Keys.None, (_, _) => OpenTlsHardening()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Generate &CSR / Complete Certificate…", Keys.None, (_, _) => OpenCsrDialog()));
 
         // Help menu + About
@@ -259,6 +260,7 @@ public sealed partial class MainForm : Form
         workflowsSub.DropDownItems.Add(MakeMenuItem("Live TLS (SNI), Findings && Reports", Keys.None, (_, _) => ShowHelp(HelpTopicKey.TlsAndFindings)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Settings, Security && Passwords", Keys.None, (_, _) => ShowHelp(HelpTopicKey.SecurityAndSettings)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Change Journal && Audit Trail", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Journal)));
+        workflowsSub.DropDownItems.Add(MakeMenuItem("TLS Hardening (SCHANNEL)", Keys.None, (_, _) => ShowHelp(HelpTopicKey.TlsHardening)));
         helpMenu.DropDownItems.Add(workflowsSub);
 
         helpMenu.DropDownItems.Add(MakeMenuItem("&Troubleshooting && Known Limitations", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Troubleshooting)));
@@ -673,6 +675,18 @@ public sealed partial class MainForm : Form
     {
         using var dlg = new JournalDialog();
         dlg.ShowDialog(this);
+    }
+
+    private void OpenTlsHardening()
+    {
+        using var dlg = new TlsHardeningDialog(IsAdministrator(), _settings.BackupFolder,
+            (action, target, ok, verification) =>
+                ChangeJournalService.Record(action, target, "SCHANNEL values written.", verification, ok));
+        dlg.ShowDialog(this);
+
+        if (!dlg.Changed) return;
+        _status.Text = "TLS hardening changed. Restart IIS or Windows, then verify TLS.";
+        RefreshHealthFindings();
     }
 
     private void ExportChangeJournal()

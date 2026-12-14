@@ -18,7 +18,8 @@ public enum HelpTopicKey
     Shortcuts = 11,
     FarmAndCli = 12,
     HttpCoverage = 13,
-    Journal = 14
+    Journal = 14,
+    TlsHardening = 15
 }
 
 /// <summary>
@@ -630,6 +631,33 @@ public sealed class HelpDialog : Form
                     "Each entry carries a SHA-256 hash of the entry before it, so Verify finds a line that was edited, removed in the middle, or reordered. It cannot prove the file is complete: a removed tail leaves a shorter chain that still verifies. It cannot prove the file is authentic either: the hash has no secret key, so anyone with write access can rebuild the whole chain. Legacy entries have no hash and are counted but not checked. The time zone is not part of the hash. Export the journal on a schedule and keep the export elsewhere for stronger evidence."),
                 new("Retention",
                     "The journal never deletes itself. Export it on a schedule, keep the export, and archive or remove the live file only as part of your own retention policy.")
+            ]),
+
+        new(
+            HelpTopicKey.TlsHardening,
+            "16. TLS Hardening (SCHANNEL)",
+            "Turning off weak protocols, ciphers and hashes for the whole machine, with a backup and a read-back check.",
+            [
+                new("What It Changes",
+                    "Open it from View → Harden TLS (SCHANNEL)… or the 'Harden TLS…' button on HTTPS Bindings. The modern profile writes these SCHANNEL values for both the server and the client side:\n" +
+                    "• SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1: off.\n" +
+                    "• TLS 1.2 and TLS 1.3: on.\n" +
+                    "• RC4, 3DES, DES and NULL ciphers: off.\n" +
+                    "• MD5 hash: off.\n" +
+                    "• Cipher suite order: TLS 1.3 suites first, then ECDHE with AES-GCM or ChaCha20 only. No CBC suites and no static RSA key exchange.\n" +
+                    "This closes DROWN (SSL 2.0), POODLE (SSL 3.0), FREAK and Logjam (export suites and TLS 1.0/1.1), and BEAST (TLS 1.0 and CBC suites)."),
+                new("Before You Apply",
+                    "• The change is machine-wide. Every site and every other program on this server uses the same SCHANNEL settings.\n" +
+                    "• Apply needs administrator rights. The button is disabled until the app runs elevated.\n" +
+                    "• A JSON backup of the current values is written to the backup folder before any value changes. If the backup cannot be written, nothing is changed.\n" +
+                    "• After applying, restart IIS or Windows, then run Audit TLS / Ciphers and Verify TLS to confirm what clients receive."),
+                new("Read-Back Check",
+                    "After writing, the dialog reads every value again and compares it with the target. The result names any value that did not stick, and the change journal records the same text. The grid marks a row green when it already matches the target and amber when it does not."),
+                new("Restore and Export",
+                    "• Restore from backup… puts back the values in a backup JSON file, including deleting values that did not exist before.\n" +
+                    "• Export .reg… writes the target state as a registry file, for review by another administrator or for a manual import."),
+                new("Limits",
+                    "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 suites depend on the Windows build, so an older server may ignore them. Test one server before you apply the change to a farm.")
             ])
     ];
 }
