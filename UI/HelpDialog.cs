@@ -90,12 +90,14 @@ public sealed class HelpDialog : Form
 
         _topicTitle.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
         _topicTitle.ForeColor = Color.FromArgb(15, 23, 42);
+        _topicTitle.UseMnemonic = false;
         _topicTitle.AutoSize = true;
         _topicTitle.Dock = DockStyle.Top;
         _topicTitle.Padding = new Padding(12, 10, 12, 2);
 
         _topicSummary.Font = new Font("Segoe UI", 9f);
         _topicSummary.ForeColor = Color.FromArgb(71, 85, 105);
+        _topicSummary.UseMnemonic = false;
         _topicSummary.AutoSize = true;
         _topicSummary.Dock = DockStyle.Top;
         _topicSummary.Padding = new Padding(12, 0, 12, 8);
@@ -209,7 +211,7 @@ public sealed class HelpDialog : Form
                 font,
                 textBounds,
                 Color.FromArgb(15, 23, 42),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         finally
         {
