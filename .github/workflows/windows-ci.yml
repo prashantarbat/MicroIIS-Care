@@ -8,14 +8,33 @@ on:
 permissions:
   contents: read
 
+env:
+  # Keep both caches in one folder so each step below sees the same paths.
+  DOTNET_INSTALL_DIR: ${{ github.workspace }}\.dotnet
+  NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
+
 jobs:
   build-and-test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Cache .NET SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DOTNET_INSTALL_DIR }}
+          key: dotnet-sdk-${{ runner.os }}-10.0.x-${{ hashFiles('.github/workflows/windows-ci.yml') }}
+          restore-keys: |
+            dotnet-sdk-${{ runner.os }}-10.0.x-
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - name: Restore test project
         run: dotnet restore .\Tests\MicronIISSSLManager.Tests.csproj
       - name: Build application

@@ -7,9 +7,32 @@ namespace MicronIISSSLManager;
 
 public sealed partial class MainForm
 {
+    private readonly IisSiteMigrationService _siteMigration = new();
+    private readonly DataGridView _bindings = new();
+    private readonly DataGridView _certificates = new();
+    private readonly DataGridView _mappings = new();
+    private TextBox _bindFilter = null!;
+    private TextBox _certFilter = null!;
+    private readonly CheckBox _certUnusedOnly = new() { Text = "Unused / expired only", AutoSize = true };
+    private TextBox _mapFilter = null!;
+    private readonly CheckBox _hideDevHttpSys = new() { Text = "Hide IIS Express / dev (44300–44399)", AutoSize = true };
+    private readonly CheckBox _httpSysIssuesOnly = new() { Text = "Issues only", AutoSize = true };
+    private readonly Label _mappingState = new();
+    private readonly Button _certDetails = new();
+    private readonly Button _removeUnusedCert = new();
+    private readonly Button _openCsrCerts = new();
+    private readonly Button _convertSslMode = new();
+    private readonly Button _restartSite = new();
+    private readonly Button _auditProtocols = new();
+    private readonly Button _syncHttpSys = new();
+    private readonly Button _deleteOrphanMapping = new();
+    private readonly DataGridView _plainHttpGrid = new();
+    private readonly Label _coverageState = new();
+    private TextBox _coverageFilter = null!;
+    private IReadOnlyList<PlainHttpEndpointRow> _coverageRows = Array.Empty<PlainHttpEndpointRow>();
+
     private void BuildBindingsTab()
     {
-        // Tab 1: HTTPS Bindings
         _bindTab.Padding = new Padding(4);
         var bindState = new Label
         {
@@ -47,7 +70,6 @@ public sealed partial class MainForm
 
     private void BuildCertificatesTab()
     {
-        // Tab 2: LocalMachine Certificates (with hygiene + CSR generator)
         _certTab.Padding = new Padding(4);
         _certUnusedOnly.Checked = _settings.UnusedExpiredCertsOnly;
         var certFilterBar = GridHelper.CreateFilterBar("Filter certificates by subject, DNS name, thumbprint, or usage…", out _certFilter, _certUnusedOnly);
@@ -67,9 +89,47 @@ public sealed partial class MainForm
         _certTab.Controls.Add(certBar);
     }
 
+    private void BuildCoverageTab()
+    {
+        _coverageTab.Padding = new Padding(4);
+        _coverageState.Text = "Plain HTTP endpoints have not been read yet.";
+        _coverageState.Cursor = Cursors.Hand;
+        _coverageState.Click += (_, _) => ShowFullText("HTTP Coverage", _coverageState.Text);
+        var coverageBanner = GridHelper.CreateBanner(_coverageState);
+        var coverageFilterBar = GridHelper.CreateFilterBar(
+            "Filter endpoints by site, host, port, HTTPS binding, or assessment…", out _coverageFilter);
+        _coverageFilter.TextChanged += (_, _) => ApplyCoverageFilter();
+        GridHelper.Configure(_plainHttpGrid);
+        GridHelper.AttachRowTone<PlainHttpEndpointRow>(_plainHttpGrid, r =>
+            r.Assessment == "No HTTPS" ? RowTone.Bad
+            : r.Assessment == "Plain HTTP alongside HTTPS" ? RowTone.Warn
+            : RowTone.Normal);
+        var openIis = new Button { Text = "Open IIS Manager…" };
+        openIis.Click += (_, _) => OpenIisManager();
+        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis);
+        _coverageTab.Controls.Add(_plainHttpGrid);
+        _coverageTab.Controls.Add(coverageFilterBar);
+        _coverageTab.Controls.Add(coverageBanner);
+        _coverageTab.Controls.Add(coverageBar);
+    }
+
+    private void OpenIisManager()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("inetmgr.exe")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Notify($"IIS Manager could not be opened: {ex.Message}", "Open IIS Manager");
+        }
+    }
+
     private void BuildMappingsTab()
     {
-        // Tab 3: HTTP.sys SSL Mappings
         _mapTab.Padding = new Padding(4);
         _mappingState.Text = "HTTP.sys mapping discovery has not run yet.";
         _mappingState.Cursor = Cursors.Hand;
@@ -95,6 +155,7 @@ public sealed partial class MainForm
         _mapTab.Controls.Add(mapBanner);
         _mapTab.Controls.Add(mapBar);
     }
+
     private async void ImportPfx()
     {
         if (!CanChangeBinding()) return;
@@ -689,7 +750,5 @@ public sealed partial class MainForm
             "Orphan mapping removed",
             Array.Empty<string>());
     }
-
-
 
 }

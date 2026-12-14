@@ -55,6 +55,34 @@ public sealed class IisService
     }
 
     /// <summary>
+    /// Reads the plain HTTP bindings. The HTTPS coverage audit uses them to find websites that
+    /// never use TLS or that still answer on port 80.
+    /// </summary>
+    public IReadOnlyList<PlainHttpBinding> GetPlainHttpBindings()
+    {
+        var rows = new List<PlainHttpBinding>();
+        using var manager = new ServerManager();
+        foreach (var site in manager.Sites)
+        foreach (var binding in site.Bindings)
+        {
+            if (!string.Equals(binding.Protocol, "http", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var (ip, port, host) = ParseBindingInformation(binding.BindingInformation);
+            rows.Add(new PlainHttpBinding
+            {
+                SiteName = site.Name,
+                SiteId = site.Id,
+                BindingInformation = binding.BindingInformation,
+                IpAddress = ip,
+                Port = port,
+                HostName = host
+            });
+        }
+        return rows.OrderBy(x => x.SiteName).ThenBy(x => x.HostName).ToList();
+    }
+
+    /// <summary>
     /// Splits IIS <c>BindingInformation</c> (<c>ip:port:host</c>) from the right so IPv6 literals
     /// containing colons (such as <c>[2001:db8::1]:443:site</c> or <c>[::]:443:</c>) stay intact.
     /// </summary>

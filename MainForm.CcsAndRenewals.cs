@@ -8,9 +8,58 @@ namespace MicronIISSSLManager;
 
 public sealed partial class MainForm
 {
+    private readonly DataGridView _ccsBindings = new();
+    private readonly DataGridView _ccsFiles = new();
+    private readonly DataGridView _renewal = new();
+    private readonly DataGridView _handoffGrid = new();
+    private TextBox _ccsFileFilter = null!;
+    private TextBox _renewalFilter = null!;
+    private readonly Label _ccsStatus = new();
+    private readonly Label _renewalState = new();
+    private readonly Label _handoffCaption = new();
+    private readonly Button _ccsConfigure = new();
+    private readonly Button _ccsDisable = new();
+    private readonly Button _ccsRefreshCcs = new();
+    private readonly Button _ccsImportFile = new();
+    private readonly Button _fixCcsFileName = new();
+    private readonly Button _removeCcsFile = new();
+    private readonly Button _planRenewal = new();
+    private readonly Button _renewNow = new();
+    private readonly Button _renewBatch = new();
+    private readonly Button _runAcme = new();
+    private readonly Button _openHandoff = new();
+
+    private CcsCertificateFile? SelectedStoreFileQuiet() => _ccsFiles.CurrentRow?.DataBoundItem as CcsCertificateFile;
+
+    private CcsCertificateFile? SelectedStoreFile()
+    {
+        if (SelectedStoreFileQuiet() is { } file) return file;
+        Notify("Select a store file in the Store files grid first.", "Nothing selected");
+        return null;
+    }
+
+    private bool RequireStoreFolder(CcsState state, string action)
+    {
+        if (state.StorePath.Length > 0 && state.StoreReadable) return true;
+        Refuse($"The CCS store folder is not configured or cannot be read, so a store file cannot be {action}.", "CCS store unavailable");
+        return false;
+    }
+
+    private static string CertificateLines(string subject, string thumbprint, string expiry) =>
+        $"Certificate: {subject}{Environment.NewLine}Thumbprint: {thumbprint}{Environment.NewLine}Expires: {expiry}{Environment.NewLine}";
+
+    private static string DescribeCcsFileChange(CcsFileChangePreview preview, string effect)
+    {
+        var fileLines = preview.NewName.Length > 0
+            ? $"Current file: {preview.FileName}{Environment.NewLine}New name: {preview.NewName}{Environment.NewLine}"
+            : $"File: {preview.FileName}{Environment.NewLine}";
+        var certificate = preview.CertificateInspected ? CertificateLines(preview.Subject, preview.Thumbprint, preview.Expiry) : "";
+        if (preview.CertificateNote.Length > 0) certificate += preview.CertificateNote + Environment.NewLine;
+        return $"Store folder: {preview.StorePath}{Environment.NewLine}{fileLines}{certificate}{Environment.NewLine}{effect}{Environment.NewLine}{Environment.NewLine}Bindings are not modified. Continue?";
+    }
+
     private void BuildCcsTab()
     {
-        // Tab 4: Central Certificate Store
         _ccsTab.Padding = new Padding(4);
         _ccsStatus.Text = "Central Certificate Store state has not been read yet.";
         _ccsStatus.Cursor = Cursors.Hand;
@@ -66,7 +115,6 @@ public sealed partial class MainForm
 
     private void BuildRenewalsTab()
     {
-        // Tab 5: Renewal Posture (with Handoff inventory + Batch renewal)
         _renewalTab.Padding = new Padding(4);
         _renewalState.Text = "Renewal posture (read-only) has not been read yet.";
         _renewalState.Cursor = Cursors.Hand;
@@ -112,6 +160,7 @@ public sealed partial class MainForm
         var renewalBar = GridHelper.CreateCaptionActionBar(renewalNote, DockStyle.Bottom, shaded: true, _runAcme, _planRenewal, _renewNow, _renewBatch);
         _renewalTab.Controls.Add(renewalBar);
     }
+
     private async void ImportCcsStoreFile()
     {
         if (!CanChangeCcs()) return;
@@ -683,6 +732,5 @@ public sealed partial class MainForm
         var path = string.IsNullOrWhiteSpace(file.FilePath) ? Path.Combine(_settings.HandoffFolder, file.FileName) : file.FilePath;
         InspectPfx(path, $"Handoff PFX: {file.FileName}");
     }
-
 
 }

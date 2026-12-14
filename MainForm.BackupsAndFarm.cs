@@ -7,9 +7,26 @@ namespace MicronIISSSLManager;
 
 public sealed partial class MainForm
 {
+    private readonly RollbackService _rollback = new();
+    private readonly FarmInventoryService _farmService = new();
+    private readonly DataGridView _backups = new();
+    private readonly DataGridView _ccsSnapshots = new();
+    private readonly DataGridView _ccsFileBackups = new();
+    private readonly DataGridView _farmGrid = new();
+    private TextBox _farmFilter = null!;
+    private readonly TextBox _farmServersBox = new() { Width = 420, PlaceholderText = "e.g. localhost, web02, web03.corp.local (comma-separated)" };
+    private readonly Label _backupLabel = new();
+    private readonly Label _farmState = new();
+    private readonly Button _restore = new();
+    private readonly Button _pruneBackups = new();
+    private readonly Button _openBackupFolder = new();
+    private readonly Button _restoreCcsSnapshot = new();
+    private readonly Button _restoreCcsFile = new();
+    private readonly Button _auditFarm = new();
+    private readonly Button _exportFarmCsv = new();
+
     private void BuildBackupsTab()
     {
-        // Tab 6: Backups & Rollback
         _backupTab.Padding = new Padding(4);
         _backupLabel.Text = $"Backups folder: {_backup.BackupFolder}";
         _restore.Text = "Restore selected binding"; _restore.Click += (_, _) => RollBackSelected();
@@ -50,7 +67,6 @@ public sealed partial class MainForm
 
     private void BuildFarmTab()
     {
-        // Tab 7: Web Farm (Multi-Server)
         _farmTab.Padding = new Padding(4);
         _farmState.Text = "Enter comma-separated server names (local machine audited without WinRM; remote hosts via WinRM PowerShell) and click Audit Farm.";
         var farmBanner = GridHelper.CreateBanner(_farmState);
@@ -83,6 +99,7 @@ public sealed partial class MainForm
         _farmTab.Controls.Add(farmServerBar);
         _farmTab.Controls.Add(farmBanner);
     }
+
     private async void RollBackSelected()
     {
         if (!CanChangeBinding()) return;
@@ -139,6 +156,7 @@ public sealed partial class MainForm
             if (!IsDisposed) UpdateActionButtons();
         }
     }
+
     private async void PruneOldBackups()
     {
         if (!CanChangeBinding()) return;
@@ -159,6 +177,7 @@ public sealed partial class MainForm
         Notify($"Removed {res.RemovedRecords} old backup record(s) ({res.RemovedFiles} file(s), {res.FreedBytes / 1024.0:0.0} KB freed).", "Prune complete");
         RefreshData();
     }
+
     private async void RestoreCcsSnapshot()
     {
         if (!CanChangeCcs()) return;
@@ -207,6 +226,7 @@ public sealed partial class MainForm
             keyPwd?.Dispose();
         }
     }
+
     private async void RestoreCcsFileBackup()
     {
         if (!CanChangeCcs()) return;
@@ -240,6 +260,7 @@ public sealed partial class MainForm
             "Store file restored",
             ["Run Verify TLS (SNI) to confirm what clients are served."]);
     }
+
     private void SaveFarmServers()
     {
         var updated = (_settings with { RemoteServers = _farmServersBox.Text.Trim() }).Normalized();
@@ -252,6 +273,7 @@ public sealed partial class MainForm
         _settings = updated;
         Notify("Saved farm server list to settings.", "Web Farm Servers");
     }
+
     private async void RunFarmAudit()
     {
         if (_farmBusy) return;
@@ -286,6 +308,7 @@ public sealed partial class MainForm
             if (!IsDisposed) UpdateActionButtons();
         }
     }
+
     private void ApplyFarmFilter()
     {
         var q = _farmFilter.Text;
@@ -293,6 +316,7 @@ public sealed partial class MainForm
             GridHelper.MatchesAny(q, r.ServerName, r.SiteName, r.BindingInformation, r.HostName, r.SslMode, r.CertificateThumbprint, r.CertificateStatus, r.CcsStatus, r.Consistency));
         GridHelper.Bind(_farmGrid, filtered);
     }
+
     private void ExportFarmCsv()
     {
         if (_farmRows.Count == 0)
@@ -320,6 +344,5 @@ public sealed partial class MainForm
         File.WriteAllLines(dlg.FileName, lines);
         Notify($"Exported web-farm inventory to:\n{dlg.FileName}", "Export complete");
     }
-
 
 }

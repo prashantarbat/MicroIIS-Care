@@ -6,8 +6,14 @@ namespace MicronIISSSLManager;
 
 public sealed partial class MainForm
 {
+    private readonly ToolTip _toolTip = new();
+    private IReadOnlyList<HttpSysSslMapping> _rawMappings = Array.Empty<HttpSysSslMapping>();
+    private IReadOnlyList<PlainHttpBinding> _plainHttpRows = Array.Empty<PlainHttpBinding>();
+    private IReadOnlyList<string> _dataWarnings = Array.Empty<string>();
+
     private sealed record DiscoveryResult(
         IReadOnlyList<BindingRecord> Bindings,
+        IReadOnlyList<PlainHttpBinding> PlainHttpBindings,
         IReadOnlyList<CertificateRecord> Certificates,
         HttpSysSslDiscovery Mappings,
         IReadOnlyList<BindingBackupRecord> Backups,
@@ -122,6 +128,7 @@ public sealed partial class MainForm
             BackupService.EvaluateHealth(discovery.Backups, discovery.CcsFileBackups);
 
             _bindingRows = discovery.Bindings;
+            _plainHttpRows = discovery.PlainHttpBindings;
             _certRows = hygiene;
             _mappingRows = rows;
             _rawMappings = discovery.Mappings.Mappings;
@@ -150,6 +157,10 @@ public sealed partial class MainForm
             GridHelper.Bind(_ccsSnapshots, discovery.CcsSnapshots);
             GridHelper.Bind(_ccsFileBackups, discovery.CcsFileBackups);
             GridHelper.Bind(_handoffGrid, discovery.Handoff.Files);
+            _coverageRows = HttpsCoverageService.Describe(discovery.Bindings, discovery.PlainHttpBindings);
+            ApplyCoverageFilter();
+            _coverageState.Text = HttpsCoverageService.Summarize(_coverageRows);
+            _toolTip.SetToolTip(_coverageState, _coverageState.Text);
 
             _ccsStatus.Text = CcsService.Describe(discovery.Ccs, discovery.CcsFiles, discovery.CcsRows);
             _toolTip.SetToolTip(_ccsStatus, _ccsStatus.Text);
@@ -188,12 +199,18 @@ public sealed partial class MainForm
             dataWarnings.Add(_settingsLoadWarning);
 
         IReadOnlyList<BindingRecord> bindings = Array.Empty<BindingRecord>();
+        IReadOnlyList<PlainHttpBinding> plainHttp = Array.Empty<PlainHttpBinding>();
         IReadOnlyList<CertificateRecord> certificates = Array.Empty<CertificateRecord>();
         var iisError = "";
         var certificateError = "";
 
         try { bindings = _iis.GetHttpsBindings(settings.RenewalWindowDays); }
         catch (Exception ex) { iisError = ex.Message; }
+        if (iisError.Length == 0)
+        {
+            try { plainHttp = _iis.GetPlainHttpBindings(); }
+            catch (Exception ex) { dataWarnings.Add($"Plain HTTP binding discovery failed: {ex.Message}"); }
+        }
         if (iisError.Length > 0)
             dataWarnings.Add($"IIS discovery failed: {iisError}");
 
@@ -264,10 +281,14 @@ public sealed partial class MainForm
         var findings = iisError.Length == 0
             ? IisService.AnalyzeBindingHealth(bindings, httpSys, ccs, ccsRows)
             : Array.Empty<string>();
+        if (iisError.Length == 0 && plainHttp.Count > 0)
+            findings = findings
+                .Concat(HttpsCoverageService.Analyze(bindings, plainHttp).Select(f => f.Message))
+                .ToList();
         dataWarnings.AddRange(ccs.Warnings.Select(warning => $"CCS discovery warning: {warning}"));
 
         return new DiscoveryResult(
-            bindings, certificates, httpSys, backups, ccsSnapshots, ccsFileBackups,
+            bindings, plainHttp, certificates, httpSys, backups, ccsSnapshots, ccsFileBackups,
             ccs, ccsFiles, ccsRows, handoff, findings, dataWarnings, iisError, certificateError);
     }
 
@@ -310,6 +331,14 @@ public sealed partial class MainForm
             (!_httpSysIssuesOnly.Checked || SslMappingReconciler.IsIssue(m)) &&
             GridHelper.MatchesAny(q, m.Endpoint, m.EndpointType, m.IisBinding, m.ServedCertificate, m.Status, m.SslMode));
         GridHelper.Bind(_mappings, filtered);
+    }
+
+    private void ApplyCoverageFilter()
+    {
+        var q = _coverageFilter.Text;
+        var filtered = _coverageRows.Where(r =>
+            GridHelper.MatchesAny(q, r.SiteName, r.Endpoint, r.HostName, r.Port.ToString(), r.Https, r.Assessment));
+        GridHelper.Bind(_plainHttpGrid, filtered);
     }
 
     private void ApplyCcsFilesFilter()
@@ -473,6 +502,8 @@ public sealed partial class MainForm
         var combined = _iisDiscoveryAvailable
             ? IisService.AnalyzeDetailedHealth(_bindingRows, _httpSysLatest, _ccsLatest, _ccsRows).ToList()
             : new List<HealthFinding>();
+        if (_iisDiscoveryAvailable)
+            combined.AddRange(HttpsCoverageService.Analyze(_bindingRows, _plainHttpRows));
         foreach (var pf in _protocolFindings.Values)
             combined.Add(pf);
         foreach (var warning in _dataWarnings)
@@ -487,7 +518,6 @@ public sealed partial class MainForm
         }
 
         _detailedFindings = combined;
-        _healthFindingList = combined.Select(f => $"[{f.Severity}] {f.Message}").ToList();
         _healthFindings.Text = $"Findings ({_detailedFindings.Count})";
     }
 
@@ -538,6 +568,12 @@ public sealed partial class MainForm
                     if (finding.ActionKind == FindingActionKind.SyncHttpSys) SyncSelectedHttpSysMapping();
                     else DeleteSelectedOrphanMapping();
                 }
+                break;
+
+            case FindingActionKind.OpenHttpCoverage:
+                _tabs.SelectedTab = _coverageTab;
+                SelectRow(_plainHttpGrid, (PlainHttpEndpointRow r) =>
+                    string.Equals(r.SiteName, finding.SiteName, StringComparison.OrdinalIgnoreCase));
                 break;
 
             case FindingActionKind.ConfigureCcs:

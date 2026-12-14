@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using MicronIISSSLManager.Models;
@@ -11,17 +10,14 @@ namespace MicronIISSSLManager;
 public sealed partial class MainForm : Form
 {
     private readonly IisService _iis = new();
-    private readonly IisSiteMigrationService _siteMigration = new();
     private readonly CertificateService _certs = new();
     private readonly HttpSysService _httpSys = new();
     private readonly TlsProbeService _tlsProbe = new();
-    private readonly RollbackService _rollback = new();
     private readonly CcsService _ccs = new();
     private readonly CcsAdminService _ccsAdmin = new();
     private RenewalRunService _renewalRuns = new();
     private readonly RenewalHandoffService _renewalHandoff = new();
     private readonly AppSettingsService _settingsService = new();
-    private readonly FarmInventoryService _farmService = new();
     private readonly ReadinessCheckService _readinessCheck = new();
 
     private AppSettings _settings;
@@ -38,13 +34,8 @@ public sealed partial class MainForm : Form
     private readonly TabPage _renewalTab = new("Renewals");
     private readonly TabPage _backupTab = new("Backups & Restore");
     private readonly TabPage _farmTab = new("Multi-Server");
+    private readonly TabPage _coverageTab = new("HTTP Coverage");
 
-    private readonly Label _dashboardHealth = new();
-    private readonly Label _dashboardBindings = new();
-    private readonly Label _dashboardFindings = new();
-    private readonly Label _dashboardRenewals = new();
-    private readonly Label _dashboardCertificates = new();
-    private readonly Label _dashboardActivity = new();
     private readonly ProgressBar _dashboardProgress = new()
     {
         Style = ProgressBarStyle.Marquee,
@@ -54,38 +45,7 @@ public sealed partial class MainForm : Form
         Visible = false
     };
 
-    private readonly DataGridView _bindings = new();
-    private readonly DataGridView _certificates = new();
-    private readonly DataGridView _mappings = new();
-    private readonly DataGridView _ccsBindings = new();
-    private readonly DataGridView _ccsFiles = new();
-    private readonly DataGridView _renewal = new();
-    private readonly DataGridView _handoffGrid = new();
-    private readonly DataGridView _backups = new();
-    private readonly DataGridView _ccsSnapshots = new();
-    private readonly DataGridView _ccsFileBackups = new();
-    private readonly DataGridView _farmGrid = new();
-
-    private TextBox _bindFilter = null!;
-    private TextBox _certFilter = null!;
-    private readonly CheckBox _certUnusedOnly = new() { Text = "Unused / expired only", AutoSize = true };
-    private TextBox _mapFilter = null!;
-    private readonly CheckBox _hideDevHttpSys = new() { Text = "Hide IIS Express / dev (44300–44399)", AutoSize = true };
-    private readonly CheckBox _httpSysIssuesOnly = new() { Text = "Issues only", AutoSize = true };
-    private TextBox _ccsFileFilter = null!;
-    private TextBox _renewalFilter = null!;
-    private TextBox _farmFilter = null!;
-    private readonly TextBox _farmServersBox = new() { Width = 420, PlaceholderText = "e.g. localhost, web02, web03.corp.local (comma-separated)" };
-
-    private readonly Label _mappingState = new();
-    private readonly Label _ccsStatus = new();
-    private readonly Label _renewalState = new();
-    private readonly Label _handoffCaption = new();
-    private readonly Label _backupLabel = new();
-    private readonly Label _farmState = new();
     private readonly Label _status = new();
-    private readonly ToolTip _toolTip = new();
-
     private readonly Button _refresh = new();
     private readonly Button _import = new();
     private readonly Button _assign = new();
@@ -96,42 +56,9 @@ public sealed partial class MainForm : Form
     private readonly Button _settingsBtn = new();
     private readonly Button _relaunchAdmin = new();
 
-    private readonly Button _certDetails = new();
-    private readonly Button _removeUnusedCert = new();
-    private readonly Button _openCsrCerts = new();
-    private readonly Button _convertSslMode = new();
-    private readonly Button _restartSite = new();
-    private readonly Button _auditProtocols = new();
-
-    private readonly Button _syncHttpSys = new();
-    private readonly Button _deleteOrphanMapping = new();
-
-    private readonly Button _ccsConfigure = new();
-    private readonly Button _ccsDisable = new();
-    private readonly Button _ccsRefreshCcs = new();
-    private readonly Button _ccsImportFile = new();
-    private readonly Button _fixCcsFileName = new();
-    private readonly Button _removeCcsFile = new();
-
-    private readonly Button _planRenewal = new();
-    private readonly Button _renewNow = new();
-    private readonly Button _renewBatch = new();
-    private readonly Button _runAcme = new();
-    private readonly Button _openHandoff = new();
-
-    private readonly Button _restore = new();
-    private readonly Button _pruneBackups = new();
-    private readonly Button _openBackupFolder = new();
-    private readonly Button _restoreCcsSnapshot = new();
-    private readonly Button _restoreCcsFile = new();
-
-    private readonly Button _auditFarm = new();
-    private readonly Button _exportFarmCsv = new();
-
     private IReadOnlyList<BindingRecord> _bindingRows = Array.Empty<BindingRecord>();
     private IReadOnlyList<CertificateHygieneRow> _certRows = Array.Empty<CertificateHygieneRow>();
     private IReadOnlyList<SslMappingRow> _mappingRows = Array.Empty<SslMappingRow>();
-    private IReadOnlyList<HttpSysSslMapping> _rawMappings = Array.Empty<HttpSysSslMapping>();
     private IReadOnlyList<CcsBindingResolution> _ccsRows = Array.Empty<CcsBindingResolution>();
     private IReadOnlyList<CcsCertificateFile> _ccsFileRows = Array.Empty<CcsCertificateFile>();
     private IReadOnlyList<RenewalRow> _renewalRows = Array.Empty<RenewalRow>();
@@ -141,8 +68,6 @@ public sealed partial class MainForm : Form
     private IReadOnlyList<CcsFileBackupRecord> _ccsFileBackupRows = Array.Empty<CcsFileBackupRecord>();
     private IReadOnlyList<FarmBindingRow> _farmRows = Array.Empty<FarmBindingRow>();
     private IReadOnlyList<HealthFinding> _detailedFindings = Array.Empty<HealthFinding>();
-    private IReadOnlyList<string> _healthFindingList = Array.Empty<string>();
-    private IReadOnlyList<string> _dataWarnings = Array.Empty<string>();
     private readonly Dictionary<string, HealthFinding> _protocolFindings = new(StringComparer.OrdinalIgnoreCase);
     private HttpSysSslDiscovery _httpSysLatest = new() { Error = "HTTP.sys mapping discovery has not run yet." };
     private bool _iisDiscoveryAvailable;
@@ -200,7 +125,6 @@ public sealed partial class MainForm : Form
             ConfigureTopButton(_exportReport, "Export Report…", (_, _) => ExportReport()),
             ConfigureTopButton(_settingsBtn, "Settings…", (_, _) => OpenSettings()));
 
-
         BuildBindingsTab();
         BuildCertificatesTab();
         BuildMappingsTab();
@@ -208,6 +132,7 @@ public sealed partial class MainForm : Form
         BuildRenewalsTab();
         BuildBackupsTab();
         BuildFarmTab();
+        BuildCoverageTab();
         _homeTab.ToolTipText = "A plain-language summary of server health and common tasks.";
         _bindTab.ToolTipText = "IIS websites and the HTTPS endpoints configured for them.";
         _certTab.ToolTipText = "Certificates installed in the Windows computer certificate store.";
@@ -216,8 +141,9 @@ public sealed partial class MainForm : Form
         _renewalTab.ToolTipText = "Certificates that need renewal and staged renewal files.";
         _backupTab.ToolTipText = "Saved changes and options to restore previous settings.";
         _farmTab.ToolTipText = "Compare certificate and binding health across servers.";
+        _coverageTab.ToolTipText = "IIS websites and endpoints that still answer on plain HTTP.";
         _homeTab.Controls.Add(BuildHomeTab());
-        _tabs.TabPages.AddRange([_homeTab, _bindTab, _certTab, _mapTab, _ccsTab, _renewalTab, _backupTab, _farmTab]);
+        _tabs.TabPages.AddRange([_homeTab, _bindTab, _certTab, _mapTab, _ccsTab, _renewalTab, _backupTab, _farmTab, _coverageTab]);
 
         // Status bar + optional UAC relaunch
         _relaunchAdmin.Text = "Relaunch as Administrator";
@@ -255,7 +181,6 @@ public sealed partial class MainForm : Form
         Controls.Add(statusBar);
 
         AttachContextMenus();
-        _status.TextChanged += (_, _) => _dashboardActivity.Text = _status.Text;
         UpdateActionButtons();
 
         _status.Text = IsAdministrator()
@@ -303,6 +228,7 @@ public sealed partial class MainForm : Form
         viewMenu.DropDownItems.Add(MakeMenuItem("&5. Renewals", Keys.Control | Keys.D5, (_, _) => _tabs.SelectedTab = _renewalTab));
         viewMenu.DropDownItems.Add(MakeMenuItem("&6. Backups & Restore", Keys.Control | Keys.D6, (_, _) => _tabs.SelectedTab = _backupTab));
         viewMenu.DropDownItems.Add(MakeMenuItem("&7. Multi-Server", Keys.Control | Keys.D7, (_, _) => _tabs.SelectedTab = _farmTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&8. HTTP Coverage", Keys.Control | Keys.D8, (_, _) => _tabs.SelectedTab = _coverageTab));
         viewMenu.DropDownItems.Add(new ToolStripSeparator());
         viewMenu.DropDownItems.Add(MakeMenuItem("Topology &Health Findings…", Keys.F8, (_, _) => ShowHealthFindings()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify TLS (&SNI) — All Bindings", Keys.None, (_, _) => VerifyTlsAll()));
@@ -511,34 +437,6 @@ public sealed partial class MainForm : Form
     }
 
     private BindingRecord? SelectedBinding() => _bindings.CurrentRow?.DataBoundItem as BindingRecord;
-    private CcsCertificateFile? SelectedStoreFileQuiet() => _ccsFiles.CurrentRow?.DataBoundItem as CcsCertificateFile;
-
-    private CcsCertificateFile? SelectedStoreFile()
-    {
-        if (SelectedStoreFileQuiet() is { } file) return file;
-        Notify("Select a store file in the Store files grid first.", "Nothing selected");
-        return null;
-    }
-
-    private bool RequireStoreFolder(CcsState state, string action)
-    {
-        if (state.StorePath.Length > 0 && state.StoreReadable) return true;
-        Refuse($"The CCS store folder is not configured or cannot be read, so a store file cannot be {action}.", "CCS store unavailable");
-        return false;
-    }
-
-    private static string CertificateLines(string subject, string thumbprint, string expiry) =>
-        $"Certificate: {subject}{Environment.NewLine}Thumbprint: {thumbprint}{Environment.NewLine}Expires: {expiry}{Environment.NewLine}";
-
-    private static string DescribeCcsFileChange(CcsFileChangePreview preview, string effect)
-    {
-        var fileLines = preview.NewName.Length > 0
-            ? $"Current file: {preview.FileName}{Environment.NewLine}New name: {preview.NewName}{Environment.NewLine}"
-            : $"File: {preview.FileName}{Environment.NewLine}";
-        var certificate = preview.CertificateInspected ? CertificateLines(preview.Subject, preview.Thumbprint, preview.Expiry) : "";
-        if (preview.CertificateNote.Length > 0) certificate += preview.CertificateNote + Environment.NewLine;
-        return $"Store folder: {preview.StorePath}{Environment.NewLine}{fileLines}{certificate}{Environment.NewLine}{effect}{Environment.NewLine}{Environment.NewLine}Bindings are not modified. Continue?";
-    }
 
     private void Notify(string text, string title) =>
         MessageBox.Show(this, text, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -635,8 +533,10 @@ public sealed partial class MainForm : Form
     }
 
     private sealed record WriteReport(bool Ok, string Error, string Detail, string? BackupRecord);
+
     private static WriteReport FromCcs(CcsFileResult result) =>
         new(result.Ok, result.Error, result.Detail, result.Backup?.RecordName);
+
     private async Task RunGuardedWriteAsync(
         string status,
         Func<WriteReport> write,
@@ -708,6 +608,7 @@ public sealed partial class MainForm : Form
             }
         }
     }
+
     private async void RunReadinessCheck()
     {
         if (_readinessBusy) return;
@@ -748,6 +649,7 @@ public sealed partial class MainForm : Form
             if (!IsDisposed) UpdateActionButtons();
         }
     }
+
     private void ExportReport()
     {
         using var dlg = new SaveFileDialog
@@ -769,7 +671,7 @@ public sealed partial class MainForm : Form
             _ccsRows,
             _ccsFileRows,
             _renewalRows,
-            _healthFindingList);
+            _detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList());
 
         try
         {
@@ -788,6 +690,7 @@ public sealed partial class MainForm : Form
             MessageBox.Show(this, ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
+
     private void OpenSettings()
     {
         using var dlg = new SettingsDialog(_settings);

@@ -12,7 +12,8 @@ public enum FindingActionKind
     ConfigureCcs = 5,
     FixCcsStoreFile = 6,
     ProbeTls = 7,
-    AuditTlsProtocols = 8
+    AuditTlsProtocols = 8,
+    OpenHttpCoverage = 9
 }
 
 /// <summary>

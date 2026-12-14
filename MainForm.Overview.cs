@@ -6,6 +6,13 @@ namespace MicronIISSSLManager;
 
 public sealed partial class MainForm
 {
+    private readonly Label _dashboardHealth = new();
+    private readonly Label _dashboardBindings = new();
+    private readonly Label _dashboardFindings = new();
+    private readonly Label _dashboardRenewals = new();
+    private readonly Label _dashboardCertificates = new();
+    private readonly Label _dashboardActivity = new();
+
     private readonly Panel _dashboardHealthBanner = new()
     {
         Dock = DockStyle.Top,
@@ -51,6 +58,7 @@ public sealed partial class MainForm
         var title = new Label
         {
             Text = "IIS Certificate & TLS Command Center",
+            UseMnemonic = false,
             AutoSize = true,
             Font = new Font("Segoe UI", 18f, FontStyle.Bold),
             ForeColor = Color.FromArgb(15, 23, 42),
@@ -199,6 +207,7 @@ public sealed partial class MainForm
         _dashboardActivity.MaximumSize = new Size(950, 0);
         _dashboardActivity.ForeColor = Color.FromArgb(71, 85, 105);
         _dashboardActivity.Text = "Waiting for the first server check…";
+        _status.TextChanged += (_, _) => _dashboardActivity.Text = _status.Text;
         activity.Controls.Add(_dashboardActivity);
 
         content.RowCount = 10;
@@ -332,7 +341,7 @@ public sealed partial class MainForm
     {
         var card = new Panel
         {
-            Width = 228,
+            Width = 186,
             Height = 82,
             Margin = new Padding(4, 4, 8, 8),
             Padding = new Padding(0),
@@ -361,7 +370,7 @@ public sealed partial class MainForm
         value.AccessibleName = title + " summary";
         value.Dock = DockStyle.Bottom;
         value.AutoSize = true;
-        value.Font = new Font("Segoe UI", 13.5f, FontStyle.Bold);
+        value.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
         value.ForeColor = Color.FromArgb(15, 23, 42);
         inner.Controls.Add(value);
         inner.Controls.Add(heading);

@@ -78,6 +78,17 @@ public static class CliAuditRunner
             return 3;
         }
 
+        IReadOnlyList<PlainHttpBinding> plainHttp;
+        try
+        {
+            plainHttp = new IisService().GetPlainHttpBindings();
+        }
+        catch (Exception ex)
+        {
+            plainHttp = Array.Empty<PlainHttpBinding>();
+            dataWarnings.Add($"Plain HTTP binding discovery failed: {ex.Message}");
+        }
+
         IReadOnlyList<CertificateRecord> certs = Array.Empty<CertificateRecord>();
         try { certs = new CertificateService().GetMachineCertificates(); }
         catch (Exception ex)
@@ -122,6 +133,7 @@ public static class CliAuditRunner
         }
 
         var detailedFindings = IisService.AnalyzeDetailedHealth(bindings, httpSys, ccs, ccsRows).ToList();
+        detailedFindings.AddRange(HttpsCoverageService.Analyze(bindings, plainHttp));
         detailedFindings.AddRange(dataWarnings.Select(warning => new HealthFinding
         {
             Severity = "Warning",
