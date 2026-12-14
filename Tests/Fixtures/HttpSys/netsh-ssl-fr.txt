@@ -1,0 +1,44 @@
+Liaisons de certificat SSL :
+----------------------------
+
+    IP:port                      : 0.0.0.0:443
+    Hachage de certificat        : a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+    ID d'application             : {4dc3e181-e14b-4a21-b022-59fc669b0914}
+    Nom du magasin de certificats : My
+    Vérifier la révocation du certificat client : Activé
+    Vérifier la révocation à l'aide du certificat client mis en cache uniquement : Désactivé
+    Vérification de l'utilisation : Activé
+    Délai d'actualisation de la révocation : 0
+    Délai d'expiration de l'extraction de l'URL : 0
+    Identificateur Ctl         : (null)
+    Nom du magasin Ctl         : (null)
+    Utilisation du mappeur DS  : Désactivé
+    Négocier le certificat client : Désactivé
+    Rejeter les connexions    : Désactivé
+    Désactiver HTTP2          : Non utilisé
+    Désactiver QUIC           : Non utilisé
+    Désactiver TLS1.2         : Non utilisé
+    Désactiver TLS1.3         : Non utilisé
+    Désactiver OCSP Stapling  : Non utilisé
+    Désactiver les versions TLS héritées : Non utilisé
+
+    Nom d'hôte:port              : boutique.example.com:443
+    Hachage de certificat        : b1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+    ID d'application             : {4dc3e181-e14b-4a21-b022-59fc669b0914}
+    Nom du magasin de certificats : WebHosting
+    Vérifier la révocation du certificat client : Activé
+    Vérifier la révocation à l'aide du certificat client mis en cache uniquement : Désactivé
+    Vérification de l'utilisation : Activé
+    Délai d'actualisation de la révocation : 0
+    Délai d'expiration de l'extraction de l'URL : 0
+    Identificateur Ctl         : (null)
+    Nom du magasin Ctl         : (null)
+    Utilisation du mappeur DS  : Désactivé
+    Négocier le certificat client : Désactivé
+    Rejeter les connexions    : Désactivé
+    Désactiver HTTP2          : Non utilisé
+    Désactiver QUIC           : Non utilisé
+    Désactiver TLS1.2         : Non utilisé
+    Désactiver TLS1.3         : Non utilisé
+    Désactiver OCSP Stapling  : Non utilisé
+    Désactiver les versions TLS héritées : Non utilisé

@@ -1,0 +1,44 @@
+SSL-Zertifikatbindungen:
+------------------------
+
+    IP:Port                      : 0.0.0.0:443
+    Zertifikathash               : a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+    Anwendungs-ID                : {4dc3e181-e14b-4a21-b022-59fc669b0914}
+    Name des Zertifikatspeichers : My
+    Sperrung des Clientzertifikats überprüfen : Aktiviert
+    Verwendung des zwischengespeicherten Clientzertifikats überprüfen : Deaktiviert
+    Verwendung prüfen            : Aktiviert
+    Aktualität der Sperrung      : 0
+    Timeout beim Abruf der URL   : 0
+    Ctl-Bezeichner               : (null)
+    Ctl-Speichername             : (null)
+    DS Mapper-Verwendung         : Deaktiviert
+    Clientzertifikat aushandeln  : Deaktiviert
+    Verbindungen ablehnen        : Deaktiviert
+    HTTP2 deaktivieren          : Nicht verwendet
+    QUIC deaktivieren           : Nicht verwendet
+    TLS1.2 deaktivieren         : Nicht verwendet
+    TLS1.3 deaktivieren         : Nicht verwendet
+    OCSP-Stapling deaktivieren  : Nicht verwendet
+    Legacy-TLS-Versionen deaktivieren : Nicht verwendet
+
+    Hostname:Port                : portal.example.com:443
+    Zertifikathash               : b1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+    Anwendungs-ID                : {4dc3e181-e14b-4a21-b022-59fc669b0914}
+    Name des Zertifikatspeichers : WebHosting
+    Sperrung des Clientzertifikats überprüfen : Aktiviert
+    Verwendung des zwischengespeicherten Clientzertifikats überprüfen : Deaktiviert
+    Verwendung prüfen            : Aktiviert
+    Aktualität der Sperrung      : 0
+    Timeout beim Abruf der URL   : 0
+    Ctl-Bezeichner               : (null)
+    Ctl-Speichername             : (null)
+    DS Mapper-Verwendung         : Deaktiviert
+    Clientzertifikat aushandeln  : Deaktiviert
+    Verbindungen ablehnen        : Deaktiviert
+    HTTP2 deaktivieren          : Nicht verwendet
+    QUIC deaktivieren           : Nicht verwendet
+    TLS1.2 deaktivieren         : Nicht verwendet
+    TLS1.3 deaktivieren         : Nicht verwendet
+    OCSP-Stapling deaktivieren  : Nicht verwendet
+    Legacy-TLS-Versionen deaktivieren : Nicht verwendet
