@@ -349,6 +349,7 @@ public sealed class BackupService
                 var name = Path.GetFileName(path);
                 if (name.StartsWith("ccs-", StringComparison.OrdinalIgnoreCase) ||
                     name.StartsWith("ccsfile-", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("webconfig-", StringComparison.OrdinalIgnoreCase) ||
                     name.StartsWith("removedcert-", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("settings.json", StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -514,6 +515,18 @@ public sealed class BackupService
             }
         }
 
+        // Web.config backups share the folder but are not binding records. Keep the newest
+        // records per site, and delete the JSON and its copy together.
+        foreach (var group in GetWebConfigBackups().GroupBy(b => b.WebConfigPath, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var old in group.OrderByDescending(b => b.CreatedUtc).Skip(keepMin).Where(b => b.CreatedUtc < cutoff))
+            {
+                TryDeleteFile(old.FilePath);
+                TryDeleteFile(old.BackupPath);
+                removedRecords++;
+            }
+        }
+
         foreach (var old in GetCcsSnapshots().OrderByDescending(s => s.CreatedUtc).Skip(keepMin).Where(s => s.CreatedUtc < cutoff))
         {
             TryDeleteFile(old.FilePath);
@@ -521,6 +534,37 @@ public sealed class BackupService
         }
 
         return new PruneResult(removedRecords, removedFiles, freed);
+    }
+
+    /// <summary>Reads web.config backup records for pruning. A broken record is skipped here and stays on disk.</summary>
+    private IReadOnlyList<WebConfigBackupRecord> GetWebConfigBackups()
+    {
+        var records = new List<WebConfigBackupRecord>();
+
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(_backupFolder, "webconfig-*.json"))
+            {
+                try
+                {
+                    var record = JsonSerializer.Deserialize<WebConfigBackupRecord>(File.ReadAllText(path), SerializerOptions);
+                    if (record is not null)
+                        records.Add(record);
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+                {
+                    // Leave a record that cannot be read in place for a person to inspect.
+                }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return records.OrderByDescending(r => r.CreatedUtc).ToList();
     }
 
     private static BindingBackupRecord ToRecord(string jsonPath, BackupFile file, string configCopy) =>
