@@ -145,6 +145,7 @@ public sealed partial class MainForm
             _ccsSnapshotRows = discovery.CcsSnapshots;
             _ccsFileBackupRows = discovery.CcsFileBackups;
             _dataWarnings = discovery.DataWarnings;
+            _coverageRows = HttpsCoverageService.Describe(discovery.Bindings, discovery.PlainHttpBindings);
             RefreshHealthFindings();
             _hasCompletedDiscovery = true;
 
@@ -157,7 +158,6 @@ public sealed partial class MainForm
             GridHelper.Bind(_ccsSnapshots, discovery.CcsSnapshots);
             GridHelper.Bind(_ccsFileBackups, discovery.CcsFileBackups);
             GridHelper.Bind(_handoffGrid, discovery.Handoff.Files);
-            _coverageRows = HttpsCoverageService.Describe(discovery.Bindings, discovery.PlainHttpBindings);
             ApplyCoverageFilter();
             _coverageState.Text = HttpsCoverageService.Summarize(_coverageRows);
             _toolTip.SetToolTip(_coverageState, _coverageState.Text);
@@ -503,7 +503,7 @@ public sealed partial class MainForm
             ? IisService.AnalyzeDetailedHealth(_bindingRows, _httpSysLatest, _ccsLatest, _ccsRows).ToList()
             : new List<HealthFinding>();
         if (_iisDiscoveryAvailable)
-            combined.AddRange(HttpsCoverageService.Analyze(_bindingRows, _plainHttpRows));
+            combined.AddRange(HttpsCoverageService.Analyze(_coverageRows));
         foreach (var pf in _protocolFindings.Values)
             combined.Add(pf);
         foreach (var warning in _dataWarnings)

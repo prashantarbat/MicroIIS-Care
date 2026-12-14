@@ -135,8 +135,10 @@ public sealed partial class MainForm
                     answered++;
             }
             ApplyCoverageFilter();
+            RefreshHealthFindings();
+            UpdateDashboard();
             _status.Text = $"Checked {_coverageRows.Count} plain HTTP endpoint(s); {answered} answered. " +
-                           "Redirects to HTTPS are shown in the Live check column.";
+                           "Sites that redirect to HTTPS no longer count as warnings.";
         }
         finally
         {

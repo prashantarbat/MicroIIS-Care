@@ -45,9 +45,16 @@ public static class HttpsCoverageService
 
     public static IReadOnlyList<HealthFinding> Analyze(
         IReadOnlyList<BindingRecord> httpsBindings,
-        IReadOnlyList<PlainHttpBinding> httpBindings)
+        IReadOnlyList<PlainHttpBinding> httpBindings) =>
+        Analyze(Describe(httpsBindings, httpBindings));
+
+    /// <summary>
+    /// Builds the findings from rows, so any live check already run on the HTTP Coverage tab is
+    /// taken into account. A site whose plain HTTP endpoints all redirect to HTTPS is handled and
+    /// drops out of the warnings.
+    /// </summary>
+    public static IReadOnlyList<HealthFinding> Analyze(IReadOnlyList<PlainHttpEndpointRow> rows)
     {
-        var rows = Describe(httpsBindings, httpBindings);
         var findings = new List<HealthFinding>();
 
         var sites = rows
@@ -57,18 +64,18 @@ public static class HttpsCoverageService
                 g.Key,
                 g.First().SiteHasHttps,
                 g.All(r => r.IsLoopback),
-                g.Select(r => r.Endpoint).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+                g.ToList()))
             .Where(s => s.Endpoints.Count > 0)
             .ToList();
 
-        var withoutHttps = sites.Where(s => !s.HasHttps && !s.LoopbackOnly).ToList();
-        var loopbackOnly = sites.Where(s => s.LoopbackOnly).ToList();
-        var mixed = sites.Where(s => s.HasHttps && !s.LoopbackOnly).ToList();
+        var withoutHttps = sites.Where(s => !s.HasHttps && !s.LoopbackOnly && !AllRedirect(s)).ToList();
+        var loopbackOnly = sites.Where(s => s.LoopbackOnly && !AllRedirect(s)).ToList();
+        var mixed = sites.Where(s => s.HasHttps && !s.LoopbackOnly && !AllRedirect(s)).ToList();
 
         // A site with no HTTPS at all is a real exposure, so it keeps its own finding, up to a cap.
         foreach (var site in withoutHttps.Take(MaxDetailedSites))
         {
-            var listed = string.Join(", ", site.Endpoints.Take(MaxListedEndpoints));
+            var listed = string.Join(", ", site.Endpoints.Select(r => r.Endpoint).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxListedEndpoints));
             if (site.Endpoints.Count > MaxListedEndpoints)
                 listed += $" (+{site.Endpoints.Count - MaxListedEndpoints} more)";
 
@@ -100,8 +107,7 @@ public static class HttpsCoverageService
             findings.Add(Aggregate(
                 "Plain HTTP alongside HTTPS",
                 "Warning",
-                $"{mixed.Count} website(s) also serve plain HTTP next to HTTPS: {ListSites(mixed)}. " +
-                "Run Check endpoints on the HTTP Coverage tab to see which of them redirect to HTTPS.",
+                DescribeMixed(mixed),
                 "Multiple websites"));
         }
 
@@ -122,7 +128,32 @@ public static class HttpsCoverageService
         string Name,
         bool HasHttps,
         bool LoopbackOnly,
-        IReadOnlyList<string> Endpoints);
+        IReadOnlyList<PlainHttpEndpointRow> Endpoints);
+
+    private static bool AllRedirect(SiteCoverage site) =>
+        site.Endpoints.All(r => IsRedirect(r.LiveCheck));
+
+    private static bool IsRedirect(string liveCheck) =>
+        liveCheck.StartsWith("Redirects to HTTPS", StringComparison.Ordinal);
+
+    private static bool ServesContent(string liveCheck) =>
+        liveCheck.StartsWith("Serves plain HTTP", StringComparison.Ordinal);
+
+    private static string DescribeMixed(IReadOnlyList<SiteCoverage> sites)
+    {
+        var endpoints = sites.SelectMany(s => s.Endpoints).ToList();
+        var probed = endpoints.Where(r => r.LiveCheck.Length > 0).ToList();
+        var text = $"{sites.Count} website(s) also serve plain HTTP next to HTTPS: {ListSites(sites)}.";
+
+        if (probed.Count == 0)
+            return text + " Run Check endpoints on the HTTP Coverage tab to see which of them redirect to HTTPS.";
+
+        var redirects = probed.Count(r => IsRedirect(r.LiveCheck));
+        var serving = probed.Count(r => ServesContent(r.LiveCheck));
+        var silent = probed.Count - redirects - serving;
+        var tail = $" {probed.Count} of {endpoints.Count} endpoint(s) were checked: {redirects} redirect to HTTPS, {serving} serve content";
+        return text + tail + (silent > 0 ? $", {silent} did not answer." : ".");
+    }
 
     private static HealthFinding Aggregate(string category, string severity, string message, string target) => new()
     {

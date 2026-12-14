@@ -163,6 +163,49 @@ public sealed class HttpsCoverageServiceTests
     }
 
     [Fact]
+    public void SitesThatAllRedirectToHttpsStopBeingWarnings()
+    {
+        var rows = HttpsCoverageService.Describe(
+            new[] { Https("Shop", "shop.example.com") },
+            new[] { Http("Shop", "shop.example.com"), Http("Dev", "localhost", 8080) });
+        foreach (var row in rows)
+            row.LiveCheck = "Redirects to HTTPS (301)";
+
+        var findings = HttpsCoverageService.Analyze(rows);
+
+        Assert.Empty(findings);
+    }
+
+    [Fact]
+    public void AggregateSaysHowManyEndpointsServeContentAfterACheck()
+    {
+        var rows = HttpsCoverageService.Describe(
+            new[] { Https("Shop", "shop.example.com") },
+            new[] { Http("Shop", "shop.example.com"), Http("Shop", "www.example.com") });
+        rows.Single(r => r.Endpoint == "http://shop.example.com:80").LiveCheck = "Redirects to HTTPS (301)";
+        rows.Single(r => r.Endpoint == "http://www.example.com:80").LiveCheck = "Serves plain HTTP";
+
+        var findings = HttpsCoverageService.Analyze(rows);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("Plain HTTP alongside HTTPS", finding.Category);
+        Assert.Contains("2 of 2 endpoint(s) were checked", finding.Message);
+        Assert.Contains("1 redirect to HTTPS", finding.Message);
+        Assert.Contains("1 serve content", finding.Message);
+    }
+
+    [Fact]
+    public void SiteWithoutHttpsThatRedirectsDropsOutOfTheWarnings()
+    {
+        var rows = HttpsCoverageService.Describe(
+            Array.Empty<BindingRecord>(),
+            new[] { Http("Legacy", "legacy.example.com") });
+        rows[0].LiveCheck = "Redirects to HTTPS (308)";
+
+        Assert.Empty(HttpsCoverageService.Analyze(rows));
+    }
+
+    [Fact]
     public void SiteThatServesHttpsOnlyProducesNoFinding()
     {
         var findings = HttpsCoverageService.Analyze(
