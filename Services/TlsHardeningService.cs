@@ -37,8 +37,9 @@ public sealed class WindowsRegistryStore : IRegistryStore
 }
 
 /// <summary>
-/// Builds and applies a SCHANNEL hardening profile: weak protocols, ciphers and hashes off, TLS 1.2
-/// and 1.3 on, and a modern cipher suite order. It changes the whole machine, not one site.
+/// Builds and applies SCHANNEL hardening profiles: weak protocols, ciphers and hashes off, TLS 1.2
+/// and 1.3 on, and a modern cipher suite order. The compatibility profile keeps TLS 1.0/1.1 for old
+/// clients. Either profile changes the whole machine, not one site.
 /// </summary>
 public static class TlsHardeningService
 {
@@ -59,29 +60,50 @@ public static class TlsHardeningService
         "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256," +
         "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
 
+    /// <summary>
+    /// TLS 1.3 first, then ECDHE AES-GCM. It keeps AES-CBC and static RSA suites because clients
+    /// that only speak TLS 1.0 or 1.1 need them. No RC4, 3DES, DES or NULL suite is listed.
+    /// </summary>
+    public const string CompatibilitySuiteOrder =
+        "TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256," +
+        "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256," +
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256," +
+        "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256," +
+        "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256," +
+        "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA," +
+        "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA," +
+        "TLS_RSA_WITH_AES_256_GCM_SHA384,TLS_RSA_WITH_AES_128_GCM_SHA256," +
+        "TLS_RSA_WITH_AES_256_CBC_SHA256,TLS_RSA_WITH_AES_128_CBC_SHA256," +
+        "TLS_RSA_WITH_AES_256_CBC_SHA,TLS_RSA_WITH_AES_128_CBC_SHA";
+
+    public const string CompatibilityProfileName = "Compatibility (keeps TLS 1.0/1.1)";
+
     /// <summary>Every value the modern profile writes, in a stable order.</summary>
-    public static IReadOnlyList<TlsHardeningChange> ModernProfile()
+    public static IReadOnlyList<TlsHardeningChange> ModernProfile() => Build(keepTls10: false);
+
+    /// <summary>The same as modern, but TLS 1.0 and 1.1 stay on for old clients.</summary>
+    public static IReadOnlyList<TlsHardeningChange> CompatibilityProfile() => Build(keepTls10: true);
+
+    private static List<TlsHardeningChange> Build(bool keepTls10)
     {
         var changes = new List<TlsHardeningChange>();
 
-        foreach (var protocol in new[] { "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1" })
+        foreach (var protocol in new[] { "SSL 2.0", "SSL 3.0" })
         {
             foreach (var side in new[] { "Server", "Client" })
-            {
-                var path = $@"{Schannel}\Protocols\{protocol}\{side}";
-                changes.Add(new(path, "Enabled", 0, RegistryValueKind.DWord, $"{protocol} ({side.ToLowerInvariant()}) enabled"));
-                changes.Add(new(path, "DisabledByDefault", 1, RegistryValueKind.DWord, $"{protocol} ({side.ToLowerInvariant()}) disabled by default"));
-            }
+                AddProtocol(changes, protocol, side, enabled: false);
+        }
+
+        foreach (var protocol in new[] { "TLS 1.0", "TLS 1.1" })
+        {
+            foreach (var side in new[] { "Server", "Client" })
+                AddProtocol(changes, protocol, side, enabled: keepTls10);
         }
 
         foreach (var protocol in new[] { "TLS 1.2", "TLS 1.3" })
         {
             foreach (var side in new[] { "Server", "Client" })
-            {
-                var path = $@"{Schannel}\Protocols\{protocol}\{side}";
-                changes.Add(new(path, "Enabled", 1, RegistryValueKind.DWord, $"{protocol} ({side.ToLowerInvariant()}) enabled"));
-                changes.Add(new(path, "DisabledByDefault", 0, RegistryValueKind.DWord, $"{protocol} ({side.ToLowerInvariant()}) enabled by default"));
-            }
+                AddProtocol(changes, protocol, side, enabled: true);
         }
 
         // "Triple DES 168" is the key name current Windows uses. "Triple DES 168/168" is the older
@@ -96,9 +118,20 @@ public static class TlsHardeningService
 
         changes.Add(new($@"{Schannel}\Hashes\MD5", "Enabled", 0, RegistryValueKind.DWord, "Hash MD5 enabled"));
         // The SSL Cipher Suite Order policy stores this as REG_SZ text, comma separated.
-        changes.Add(new(SuiteOrderPath, "Functions", ModernSuiteOrder, RegistryValueKind.String, "Cipher suite order"));
+        changes.Add(new(SuiteOrderPath, "Functions", keepTls10 ? CompatibilitySuiteOrder : ModernSuiteOrder,
+            RegistryValueKind.String, "Cipher suite order"));
 
         return changes;
+    }
+
+    private static void AddProtocol(List<TlsHardeningChange> changes, string protocol, string side, bool enabled)
+    {
+        var path = $@"{Schannel}\Protocols\{protocol}\{side}";
+        var name = side.ToLowerInvariant();
+        changes.Add(new(path, "Enabled", enabled ? 1 : 0, RegistryValueKind.DWord,
+            $"{protocol} ({name}) enabled"));
+        changes.Add(new(path, "DisabledByDefault", enabled ? 0 : 1, RegistryValueKind.DWord,
+            enabled ? $"{protocol} ({name}) enabled by default" : $"{protocol} ({name}) disabled by default"));
     }
 
     /// <summary>

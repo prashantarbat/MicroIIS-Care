@@ -12,8 +12,9 @@ namespace MicronIISSSLManager.UI;
 public sealed class TlsHardeningDialog : Form
 {
     private readonly IRegistryStore _store = new WindowsRegistryStore();
-    private readonly IReadOnlyList<TlsHardeningChange> _changes = TlsHardeningService.ModernProfile();
     private readonly DataGridView _grid = new();
+    private readonly ComboBox _profile = new();
+    private IReadOnlyList<TlsHardeningChange> _changes;
     private readonly Label _state = new();
     private readonly bool _isAdministrator;
     private readonly string _backupFolder;
@@ -28,18 +29,41 @@ public sealed class TlsHardeningDialog : Form
         _backupFolder = backupFolder;
         _journal = journal;
 
-        Text = $"TLS Hardening (SCHANNEL) — {TlsHardeningService.ModernProfileName}";
+        _changes = TlsHardeningService.ModernProfile();
+
         GridHelper.ApplyAppIcon(this);
         Width = 1040;
         Height = 660;
         MinimumSize = new Size(760, 460);
         StartPosition = FormStartPosition.CenterParent;
 
-        _state.Text = "Turns off SSL 2.0/3.0, TLS 1.0/1.1, RC4, 3DES, DES, NULL and MD5, keeps TLS 1.2/1.3, " +
-                      "and sets a modern cipher suite order. This stops DROWN, POODLE, FREAK, Logjam and BEAST. " +
-                      "It changes the whole machine, not one site. A backup is written before any change. " +
-                      "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers.";
         var banner = GridHelper.CreateBanner(_state, shaded: true);
+
+        var profileBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Padding = new Padding(8, 6, 8, 2),
+            BackColor = Color.White
+        };
+        profileBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        profileBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        profileBar.Controls.Add(new Label
+        {
+            Text = "Profile:",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 8, 6)
+        }, 0, 0);
+        _profile.DropDownStyle = ComboBoxStyle.DropDownList;
+        _profile.Width = 340;
+        _profile.Anchor = AnchorStyles.Left;
+        _profile.Items.AddRange([TlsHardeningService.ModernProfileName, TlsHardeningService.CompatibilityProfileName]);
+        _profile.SelectedIndex = 0;
+        _profile.SelectedIndexChanged += (_, _) => SelectProfile();
+        profileBar.Controls.Add(_profile, 1, 0);
 
         GridHelper.Configure(_grid);
         GridHelper.AttachRowTone<HardeningRow>(_grid, row => row.Matches ? RowTone.Good : RowTone.Warn);
@@ -56,8 +80,34 @@ public sealed class TlsHardeningDialog : Form
 
         Controls.Add(_grid);
         Controls.Add(banner);
+        Controls.Add(profileBar);
         Controls.Add(bottom);
         CancelButton = close;
+
+        SelectProfile();
+    }
+
+    private string ProfileName => _profile.SelectedIndex == 1
+        ? TlsHardeningService.CompatibilityProfileName
+        : TlsHardeningService.ModernProfileName;
+
+    private void SelectProfile()
+    {
+        var compatibility = _profile.SelectedIndex == 1;
+        _changes = compatibility
+            ? TlsHardeningService.CompatibilityProfile()
+            : TlsHardeningService.ModernProfile();
+
+        Text = $"TLS Hardening (SCHANNEL) — {ProfileName}";
+        _state.Text = compatibility
+            ? "Keeps TLS 1.0/1.1 for old clients, but turns off SSL 2.0/3.0, RC4, RC2, 3DES, DES, NULL and MD5, " +
+              "and keeps TLS 1.2/1.3. It adds AES-CBC and static RSA suites so old clients can connect. " +
+              "Overview still warns about TLS 1.0/1.1 while this profile is active. A backup is written before any change. " +
+              "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers."
+            : "Turns off SSL 2.0/3.0, TLS 1.0/1.1, RC4, RC2, 3DES, DES, NULL and MD5, keeps TLS 1.2/1.3, " +
+              "and sets a modern cipher suite order. This stops DROWN, POODLE, FREAK, Logjam and BEAST. " +
+              "It changes the whole machine, not one site. A backup is written before any change. " +
+              "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers.";
 
         RefreshRows();
     }
@@ -86,7 +136,7 @@ public sealed class TlsHardeningDialog : Form
 
         var answer = MessageBox.Show(
             this,
-            $"Write {_changes.Count} SCHANNEL values to this machine?\n\n" +
+            $"Apply {ProfileName} to this machine?\n\nWrite {_changes.Count} SCHANNEL values. " +
             "A backup is written first. Restart IIS or Windows before the change takes full effect.",
             "Apply TLS hardening",
             MessageBoxButtons.YesNo,
@@ -111,7 +161,7 @@ public sealed class TlsHardeningDialog : Form
         var (applied, error) = TlsHardeningService.Apply(_changes, _store);
         if (error.Length > 0)
         {
-            _journal("TLS hardening", "SCHANNEL (Modern profile)", $"Failed after {applied} value(s).", false, error);
+            _journal("TLS hardening", $"SCHANNEL ({ProfileName})", $"Failed after {applied} value(s).", false, error);
             RefreshRows();
             MessageBox.Show(this, $"Stopped after {applied} value(s).\n\n{error}\n\nBackup: {backupPath}",
                 "TLS hardening failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -128,7 +178,7 @@ public sealed class TlsHardeningDialog : Form
               string.Join("; ", mismatches.Take(3).Select(m => m.Label)) + ".";
 
         _state.Text = verification;
-        _journal("TLS hardening", "SCHANNEL (Modern profile)", $"{applied} SCHANNEL values written.", mismatches.Count == 0, verification);
+        _journal("TLS hardening", $"SCHANNEL ({ProfileName})", $"{applied} SCHANNEL values written.", mismatches.Count == 0, verification);
         MessageBox.Show(this, $"{applied} values written.\n\n{verification}\n\nBackup: {backupPath}",
             "TLS hardening applied", MessageBoxButtons.OK,
             mismatches.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);

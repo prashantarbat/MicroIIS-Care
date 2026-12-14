@@ -138,6 +138,40 @@ public sealed class TlsHardeningServiceTests
     }
 
     [Fact]
+    public void CompatibilityProfileKeepsTls10And11ButTurnsOffTheRest()
+    {
+        var changes = TlsHardeningService.CompatibilityProfile();
+
+        var tls10 = changes.First(c => c.Label == "TLS 1.0 (server) enabled");
+        Assert.Equal(1, tls10.TargetValue);
+        Assert.Contains(changes, c => c.Label == "TLS 1.1 (client) enabled" && Equals(c.TargetValue, 1));
+        Assert.Contains(changes, c => c.Label == "SSL 3.0 (server) enabled" && Equals(c.TargetValue, 0));
+        Assert.Contains(changes, c => c.Label == "Cipher Triple DES 168 enabled" && Equals(c.TargetValue, 0));
+        Assert.Contains(changes, c => c.Label == "Hash MD5 enabled" && Equals(c.TargetValue, 0));
+
+        var suites = changes.First(c => c.Name == "Functions").TargetValue.ToString()!;
+        Assert.Contains("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", suites, StringComparison.Ordinal);
+        Assert.Contains("TLS_RSA_WITH_AES_128_CBC_SHA", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("3DES", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("RC4", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("NULL", suites, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CompatibilityProfileStillRaisesTheProtocolWarning()
+    {
+        var store = new MemoryRegistryStore();
+        TlsHardeningService.Apply(TlsHardeningService.CompatibilityProfile(), store);
+
+        var finding = TlsHardeningService.Audit(store);
+
+        Assert.NotNull(finding);
+        Assert.Contains("TLS 1.0", finding.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SSL 3.0", finding.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("3DES", finding.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DisabledByDefaultReadsByItsOwnName()
     {
         var changes = TlsHardeningService.ModernProfile();
