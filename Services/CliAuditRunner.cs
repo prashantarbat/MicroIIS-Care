@@ -1,0 +1,288 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using MicronIISSSLManager.Models;
+
+namespace MicronIISSSLManager.Services;
+
+/// <summary>
+/// Runs headless inventory, optional live TLS/protocol checks, and HTML/CSV/JSON exports for
+/// scheduled Task Scheduler audits (--audit) returning deterministic automation exit codes.
+/// Exit codes: 0 = healthy, 2 = findings/compliance failures, 3 = discovery/runtime failure.
+/// </summary>
+public static class CliAuditRunner
+{
+    [DllImport("kernel32.dll")]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    public static bool ShouldHandle(string[] args) =>
+        args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("-h", StringComparison.OrdinalIgnoreCase));
+
+    public static int Run(string[] args)
+    {
+        AttachConsole(-1);
+
+        if (args.Any(a => a.Equals("--help", StringComparison.OrdinalIgnoreCase) || a.Equals("-h", StringComparison.OrdinalIgnoreCase)))
+        {
+            PrintUsage();
+            return 0;
+        }
+
+        var runTls = args.Any(a => a.Equals("--tls", StringComparison.OrdinalIgnoreCase));
+        var runProtocolAudit = args.Any(a => a.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
+        var failOnWarn = args.Any(a => a.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
+        var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
+        var exportPath = GetFlagValue(args, "--export");
+        var farmArg = GetFlagValue(args, "--farm");
+        var windowOverride = int.TryParse(GetFlagValue(args, "--window"), out var parsedWin) ? parsedWin : (int?)null;
+
+        var settingsLoad = new AppSettingsService().Load();
+        var settings = settingsLoad.Settings;
+        var dataWarnings = new List<string>();
+        if (!settingsLoad.Succeeded)
+        {
+            dataWarnings.Add(settingsLoad.Error);
+            Console.Error.WriteLine($"WARNING: {settingsLoad.Error}");
+        }
+
+        try
+        {
+            var backupService = new BackupService(settings.BackupFolder);
+            _ = backupService.GetBackups(out var bindingBackupWarnings);
+            dataWarnings.AddRange(bindingBackupWarnings);
+            _ = backupService.GetCcsSnapshots(out var ccsSnapshotWarnings);
+            dataWarnings.AddRange(ccsSnapshotWarnings);
+            _ = backupService.GetCcsFileBackups(out var ccsFileBackupWarnings);
+            dataWarnings.AddRange(ccsFileBackupWarnings);
+        }
+        catch (Exception ex)
+        {
+            dataWarnings.Add($"Backup inventory could not be read: {ex.Message}");
+        }
+
+        if (windowOverride is { } w)
+            settings = (settings with { RenewalWindowDays = w }).Normalized();
+
+        if (!jsonStdout)
+            Console.WriteLine($"MICRON IIS SSL Manager V1.2 — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
+
+        IReadOnlyList<BindingRecord> bindings;
+        try
+        {
+            bindings = new IisService().GetHttpsBindings(settings.RenewalWindowDays);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR: IIS discovery failed (ensure Administrator / IIS rights): {ex.Message}");
+            return 3;
+        }
+
+        IReadOnlyList<CertificateRecord> certs = Array.Empty<CertificateRecord>();
+        try { certs = new CertificateService().GetMachineCertificates(); }
+        catch (Exception ex)
+        {
+            dataWarnings.Add($"Certificate inventory failed: {ex.Message}");
+        }
+
+        var httpSys = new HttpSysService().GetSslMappings();
+        if (!httpSys.Succeeded)
+            dataWarnings.Add($"HTTP.sys mapping discovery failed: {httpSys.Error}");
+        dataWarnings.AddRange(httpSys.Warnings.Select(warning => $"HTTP.sys discovery warning: {warning}"));
+
+        var ccsSvc = new CcsService();
+        var ccs = ccsSvc.ReadState();
+        dataWarnings.AddRange(ccs.Warnings.Select(warning => $"CCS discovery warning: {warning}"));
+        IReadOnlyList<CcsCertificateFile> ccsFiles = Array.Empty<CcsCertificateFile>();
+        if (ccs.StoreReadable)
+        {
+            ccsFiles = ccsSvc.ReadStoreFiles(ccs.StorePath, out var storeFilesError);
+            if (storeFilesError.Length > 0)
+                dataWarnings.Add(storeFilesError);
+        }
+        var ccsRows = ccsSvc.ResolveBindings(bindings, ccsFiles, ccs);
+        var handoff = new RenewalHandoffService().Read(settings.HandoffFolder);
+        var probe = new TlsProbeService();
+
+        if (runTls && bindings.Count > 0)
+        {
+            foreach (var b in bindings)
+            {
+                var r = probe.ProbeAsync(b).GetAwaiter().GetResult();
+                b.LiveTlsProbedAt = DateTime.Now;
+                b.LiveTlsThumbprint = r.ServedThumbprint;
+                b.LiveTlsVersion = r.TlsVersion;
+                b.LiveTlsIssuer = r.ServedIssuer;
+                b.LiveTls = r.Succeeded ? $"{r.Status} ({r.TlsVersion})" : $"Failed — {r.Error}";
+                b.LiveTlsServed = r.Succeeded ? r.ServedDisplay : "";
+                b.LiveTlsHostMatch = r.Succeeded ? r.HostNameMatch : "";
+                b.LiveTlsChainStatus = r.Succeeded ? r.ChainStatus : "";
+                b.LiveTlsExpiry = r.Succeeded ? r.Expiry : "";
+            }
+        }
+
+        var detailedFindings = IisService.AnalyzeDetailedHealth(bindings, httpSys, ccs, ccsRows).ToList();
+        detailedFindings.AddRange(dataWarnings.Select(warning => new HealthFinding
+        {
+            Severity = "Warning",
+            Category = "Incomplete inventory",
+            Target = "Application data",
+            Message = warning
+        }));
+
+        if (runProtocolAudit && bindings.Count > 0)
+        {
+            foreach (var b in bindings)
+            {
+                var audit = probe.AuditProtocolsAndCiphersAsync(b).GetAwaiter().GetResult();
+                if (audit.HasDeprecatedProtocols || audit.HasWeakCiphers)
+                {
+                    detailedFindings.Add(new HealthFinding
+                    {
+                        Severity = "Critical",
+                        Category = "Weak TLS protocol/cipher",
+                        Target = audit.Target,
+                        Message = $"Weak TLS configuration on '{b.SiteName}' ({b.BindingInformation}): {audit.Summary}"
+                    });
+                }
+            }
+        }
+
+        var renewals = RenewalService.Build(bindings, ccsRows, ccsFiles, DateTime.Now, settings.RenewalWindowDays, handoff);
+        var mappings = SslMappingReconciler.Reconcile(bindings, httpSys, iisInventoryAvailable: true);
+        var hygiene = CertificateHygieneService.Analyze(certs, bindings, httpSys, DateTime.Now);
+
+        if (!string.IsNullOrWhiteSpace(farmArg))
+        {
+            var servers = FarmInventoryService.ParseServerList(farmArg);
+            if (servers.Count > 0)
+            {
+                var (farmRows, farmErrors) = new FarmInventoryService()
+                    .AuditServersAsync(servers, settings.RenewalWindowDays)
+                    .GetAwaiter()
+                    .GetResult();
+                foreach (var err in farmErrors)
+                {
+                    detailedFindings.Add(new HealthFinding
+                    {
+                        Severity = "Warning",
+                        Category = "Farm query error",
+                        Target = "Multi-server farm",
+                        Message = err
+                    });
+                }
+                foreach (var drift in farmRows.Where(r => r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase)))
+                {
+                    detailedFindings.Add(new HealthFinding
+                    {
+                        Severity = "Critical",
+                        Category = "Farm drift",
+                        Target = $"{drift.ServerName}: {drift.SiteName} ({drift.BindingInformation})",
+                        Message = $"{drift.ServerName} '{drift.SiteName}' ({drift.HostName}): {drift.Consistency}"
+                    });
+                }
+            }
+        }
+
+        var findingStrings = detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList();
+
+        if (!string.IsNullOrWhiteSpace(exportPath))
+        {
+            var snap = new ReportExportService.SnapshotInput(
+                DateTime.Now,
+                Environment.MachineName,
+                bindings,
+                mappings,
+                hygiene,
+                ccs,
+                ccsRows,
+                ccsFiles,
+                renewals,
+                findingStrings);
+
+            var ext = Path.GetExtension(exportPath).ToLowerInvariant();
+            if (ext == ".json") ReportExportService.ExportJson(exportPath, snap);
+            else if (ext == ".csv") ReportExportService.ExportCsv(exportPath, snap);
+            else ReportExportService.ExportHtml(exportPath, snap);
+
+            if (!jsonStdout)
+                Console.WriteLine($"Exported audit report: {exportPath}");
+        }
+
+        var dueRenewals = renewals.Count(r => r.Due == "Yes");
+        var criticalCount = detailedFindings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        var warnCount = detailedFindings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+
+        if (jsonStdout)
+        {
+            var payload = new
+            {
+                MachineName = Environment.MachineName,
+                GeneratedLocal = DateTime.Now,
+                RenewalWindowDays = settings.RenewalWindowDays,
+                Summary = new
+                {
+                    Bindings = bindings.Count,
+                    Certificates = certs.Count,
+                    HttpSysMappings = httpSys.Mappings.Count,
+                    Findings = detailedFindings.Count,
+                    Critical = criticalCount,
+                    Warnings = warnCount,
+                    RenewalsDue = dueRenewals
+                },
+                Findings = detailedFindings,
+                Renewals = renewals
+            };
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        else
+        {
+            Console.WriteLine($"Bindings: {bindings.Count} | Certificates: {certs.Count} | HTTP.sys mappings: {httpSys.Mappings.Count}");
+            Console.WriteLine($"Findings: {detailedFindings.Count} (Critical: {criticalCount}, Warning: {warnCount}) | Renewals due (<= {settings.RenewalWindowDays}d): {dueRenewals}");
+
+            foreach (var f in detailedFindings)
+                Console.WriteLine($"  [{f.Severity}] {f.Category}: {f.Message}");
+        }
+
+        if (criticalCount > 0 || (failOnWarn && (warnCount > 0 || dueRenewals > 0)))
+            return 2;
+
+        return 0;
+    }
+
+    private static string? GetFlagValue(string[] args, string flag)
+    {
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        }
+        return null;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("""
+            MICRON IIS SSL Manager — CLI Audit Mode
+
+            Usage:
+              MICRON-IIS-SSL-Manager.exe --audit [options]
+
+            Options:
+              --audit           Run headless IIS/SSL audit without launching GUI.
+              --tls             Probe live TLS (SNI) certificate on every HTTPS binding.
+              --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
+              --farm <servers>  Audit comma-separated servers via WinRM and flag drift.
+              --export <path>   Write JSON (.json), CSV (.csv), or HTML (.html) report.
+              --window <days>   Override renewal warning window (1-365 days).
+              --fail-on-warn    Return exit code 2 on Warnings or due renewals too.
+              --json            Write structured JSON audit summary to stdout.
+              --help, -h        Show this CLI usage summary.
+
+            Exit Codes:
+              0  Healthy (no critical issues; or warnings ignored without --fail-on-warn)
+              2  Critical findings detected (or warnings/due renewals with --fail-on-warn)
+              3  Discovery/runtime error (such as missing Administrator permissions)
+            """);
+    }
+}

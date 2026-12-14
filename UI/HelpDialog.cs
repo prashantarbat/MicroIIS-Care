@@ -1,0 +1,580 @@
+using MicronIISSSLManager.Services;
+
+namespace MicronIISSSLManager.UI;
+
+public enum HelpTopicKey
+{
+    Overview = 0,
+    Elevation = 1,
+    Bindings = 2,
+    Certificates = 3,
+    HttpSys = 4,
+    Ccs = 5,
+    Renewal = 6,
+    Backups = 7,
+    TlsAndFindings = 8,
+    SecurityAndSettings = 9,
+    Troubleshooting = 10,
+    Shortcuts = 11,
+    FarmAndCli = 12
+}
+
+/// <summary>
+/// Classic searchable Windows Help Center dialog presenting comprehensive documentation for
+/// every tab, workflow, setting, security rule, and troubleshooting scenario in V1.2.
+/// </summary>
+public sealed class HelpDialog : Form
+{
+    private sealed record HelpSection(string Heading, string Body);
+    private sealed record HelpTopic(HelpTopicKey Key, string Title, string Summary, IReadOnlyList<HelpSection> Sections)
+    {
+        public override string ToString() => Title;
+    }
+
+    private readonly List<HelpTopic> _allTopics;
+    private readonly ListBox _topicList = new();
+    private readonly RichTextBox _viewer = new();
+    private readonly Label _topicTitle = new();
+    private readonly Label _topicSummary = new();
+    private readonly TextBox _searchBox;
+    private List<HelpTopic> _filteredTopics = new();
+
+    public HelpDialog(AppSettings settings, HelpTopicKey initialTopic = HelpTopicKey.Overview)
+    {
+        _allTopics = BuildTopics(settings.Normalized());
+
+        Text = "MICRON IIS SSL Manager — Help & Documentation (V1.2)";
+        GridHelper.ApplyAppIcon(this);
+        Width = 1080;
+        Height = 720;
+        MinimumSize = new Size(780, 520);
+        StartPosition = FormStartPosition.CenterParent;
+
+        var filterBar = GridHelper.CreateFilterBar("Search help topics and content (e.g. SNI, CCS, PFX, netsh, IPv6, rollback)…", out _searchBox);
+        _searchBox.TextChanged += (_, _) => ApplyTopicFilter();
+
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            FixedPanel = FixedPanel.Panel1,
+            SplitterWidth = 6,
+            Size = new Size(1060, 560),
+            BackColor = Color.FromArgb(226, 232, 240)
+        };
+        split.Panel1MinSize = 220;
+        split.Panel2MinSize = 420;
+        split.SplitterDistance = 280;
+
+        _topicList.Dock = DockStyle.Fill;
+        _topicList.BorderStyle = BorderStyle.None;
+        _topicList.IntegralHeight = false;
+        _topicList.Font = new Font("Segoe UI", 9.5f);
+        _topicList.BackColor = Color.FromArgb(248, 250, 252);
+        _topicList.ForeColor = Color.FromArgb(15, 23, 42);
+        _topicList.ItemHeight = 28;
+        _topicList.DrawMode = DrawMode.OwnerDrawFixed;
+        _topicList.DrawItem += DrawTopicItem;
+        _topicList.SelectedIndexChanged += (_, _) => RenderSelectedTopic();
+
+        var leftHeader = GridHelper.CreateBanner(new Label
+        {
+            Text = "Contents",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(15, 23, 42)
+        }, shaded: true);
+
+        split.Panel1.Controls.Add(_topicList);
+        split.Panel1.Controls.Add(leftHeader);
+
+        _topicTitle.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
+        _topicTitle.ForeColor = Color.FromArgb(15, 23, 42);
+        _topicTitle.AutoSize = true;
+        _topicTitle.Dock = DockStyle.Top;
+        _topicTitle.Padding = new Padding(12, 10, 12, 2);
+
+        _topicSummary.Font = new Font("Segoe UI", 9f);
+        _topicSummary.ForeColor = Color.FromArgb(71, 85, 105);
+        _topicSummary.AutoSize = true;
+        _topicSummary.Dock = DockStyle.Top;
+        _topicSummary.Padding = new Padding(12, 0, 12, 8);
+
+        var headerBox = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.FromArgb(248, 250, 252)
+        };
+        headerBox.Controls.Add(_topicSummary);
+        headerBox.Controls.Add(_topicTitle);
+
+        _viewer.Dock = DockStyle.Fill;
+        _viewer.ReadOnly = true;
+        _viewer.BorderStyle = BorderStyle.None;
+        _viewer.BackColor = Color.White;
+        _viewer.ForeColor = Color.FromArgb(30, 41, 59);
+        _viewer.Font = new Font("Segoe UI", 10f);
+        _viewer.Padding = new Padding(12);
+        _viewer.DetectUrls = false;
+        _viewer.WordWrap = true;
+        _viewer.ScrollBars = RichTextBoxScrollBars.Vertical;
+
+        split.Panel2.Controls.Add(_viewer);
+        split.Panel2.Controls.Add(headerBox);
+
+        var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
+        var copy = new Button { Text = "Copy topic" };
+        copy.Click += (_, _) =>
+        {
+            if (_topicList.SelectedItem is HelpTopic topic)
+            {
+                Clipboard.SetText(FormatPlainText(topic));
+                copy.Text = "Copied";
+            }
+        };
+        var expandNote = new Label
+        {
+            Text = "Press F1 anywhere in the main window to open this Help Center.",
+            ForeColor = Color.FromArgb(71, 85, 105)
+        };
+        var bottom = GridHelper.CreateCaptionActionBar(expandNote, DockStyle.Bottom, shaded: true, copy, close);
+
+        Controls.Add(split);
+        Controls.Add(filterBar);
+        Controls.Add(bottom);
+        CancelButton = close;
+
+        ApplyTopicFilter(initialTopic);
+    }
+
+    public void SelectTopic(HelpTopicKey key)
+    {
+        var idx = _filteredTopics.FindIndex(t => t.Key == key);
+        if (idx < 0 && _searchBox.Text.Length > 0)
+        {
+            _searchBox.Text = "";
+            idx = _filteredTopics.FindIndex(t => t.Key == key);
+        }
+        if (idx >= 0)
+            _topicList.SelectedIndex = idx;
+    }
+
+    private void ApplyTopicFilter(HelpTopicKey? preferredKey = null)
+    {
+        var selectedKey = preferredKey ?? (_topicList.SelectedItem as HelpTopic)?.Key ?? HelpTopicKey.Overview;
+        var query = _searchBox.Text;
+
+        _filteredTopics = _allTopics.Where(t =>
+            GridHelper.MatchesAny(query, t.Title, t.Summary, string.Join(" ", t.Sections.Select(s => s.Heading + " " + s.Body)))).ToList();
+
+        _topicList.BeginUpdate();
+        _topicList.Items.Clear();
+        foreach (var t in _filteredTopics)
+            _topicList.Items.Add(t);
+        _topicList.EndUpdate();
+
+        var matchIdx = _filteredTopics.FindIndex(t => t.Key == selectedKey);
+        if (matchIdx >= 0)
+            _topicList.SelectedIndex = matchIdx;
+        else if (_filteredTopics.Count > 0)
+            _topicList.SelectedIndex = 0;
+        else
+            RenderEmpty();
+    }
+
+    private void DrawTopicItem(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= _topicList.Items.Count) return;
+        var item = (HelpTopic)_topicList.Items[e.Index];
+        var selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+
+        using var backBrush = new SolidBrush(selected ? Color.FromArgb(219, 234, 254) : Color.FromArgb(248, 250, 252));
+        e.Graphics.FillRectangle(backBrush, e.Bounds);
+
+        if (selected)
+        {
+            using var accent = new SolidBrush(Color.FromArgb(37, 99, 235));
+            e.Graphics.FillRectangle(accent, e.Bounds.X, e.Bounds.Y + 3, 4, e.Bounds.Height - 6);
+        }
+
+        var textBounds = new Rectangle(e.Bounds.X + 12, e.Bounds.Y, e.Bounds.Width - 16, e.Bounds.Height);
+        var font = selected ? new Font(_topicList.Font, FontStyle.Bold) : _topicList.Font;
+        try
+        {
+            TextRenderer.DrawText(
+                e.Graphics,
+                item.Title,
+                font,
+                textBounds,
+                Color.FromArgb(15, 23, 42),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+        finally
+        {
+            if (selected) font.Dispose();
+        }
+    }
+
+    private void RenderSelectedTopic()
+    {
+        if (_topicList.SelectedItem is not HelpTopic topic)
+        {
+            RenderEmpty();
+            return;
+        }
+
+        _topicTitle.Text = topic.Title;
+        _topicSummary.Text = topic.Summary;
+
+        _viewer.Clear();
+        _viewer.SelectionIndent = 12;
+        _viewer.SelectionRightIndent = 12;
+
+        using var headingFont = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        using var bodyFont = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+        var headingColor = Color.FromArgb(15, 23, 42);
+        var bodyColor = Color.FromArgb(30, 41, 59);
+
+        for (var i = 0; i < topic.Sections.Count; i++)
+        {
+            var sec = topic.Sections[i];
+            if (i > 0)
+            {
+                _viewer.SelectionFont = bodyFont;
+                _viewer.AppendText(Environment.NewLine);
+            }
+
+            _viewer.SelectionFont = headingFont;
+            _viewer.SelectionColor = headingColor;
+            _viewer.AppendText(sec.Heading + Environment.NewLine);
+
+            _viewer.SelectionFont = bodyFont;
+            _viewer.SelectionColor = bodyColor;
+            _viewer.AppendText(sec.Body.TrimEnd() + Environment.NewLine);
+        }
+
+        _viewer.SelectionStart = 0;
+        _viewer.ScrollToCaret();
+    }
+
+    private void RenderEmpty()
+    {
+        _topicTitle.Text = "No matching help topics";
+        _topicSummary.Text = "Clear the search filter to browse all documentation sections.";
+        _viewer.Text = "No help topic matched your search query.";
+    }
+
+    private static string FormatPlainText(HelpTopic topic)
+    {
+        var lines = new List<string> { topic.Title, topic.Summary, new string('=', 60), "" };
+        foreach (var sec in topic.Sections)
+        {
+            lines.Add(sec.Heading);
+            lines.Add(sec.Body.TrimEnd());
+            lines.Add("");
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static List<HelpTopic> BuildTopics(AppSettings s) =>
+    [
+        new(
+            HelpTopicKey.Overview,
+            "1. Overview & Quick Start",
+            "Architecture, design goals, and daily workflow for MICRON IIS SSL Manager V1.2.",
+            [
+                new("Purpose",
+                    "MICRON IIS SSL Manager is a standalone Windows administration tool for local IIS 10 HTTPS infrastructure. Unlike the basic IIS Manager bindings screen, it correlates three layers side by side:\n" +
+                    "• IIS configuration (applicationHost.config via Microsoft.Web.Administration)\n" +
+                    "• HTTP.sys kernel SSL registration (netsh http show sslcert and SslCcsBindingInfo registry hints)\n" +
+                    "• Real-world TLS delivery (live SNI loopback/local IP TLS probe) and Central Certificate Store (CCS) store files."),
+                new("Typical Quick-Start Workflow",
+                    "1. MICRON checks whether IIS is installed before scanning. If it is not detected, install the IIS Web Server role and management components, then select Refresh IIS.\n" +
+                    "2. Start on Overview and wait for the first server check to finish.\n" +
+                    "3. Review the health summary and open Findings to see critical issues first and their recommended next steps.\n" +
+                    "4. Use Check server setup if IIS, permissions, backups, or renewal handoff are not ready.\n" +
+                    "5. Review Renewals or use Verify TLS now to check what clients receive.\n" +
+                    "6. Before changing IIS, HTTP.sys, certificates, or the Central Store, review the plan and confirmation. MICRON creates backups where applicable.\n" +
+                    "7. Administrator access is requested when an action needs it. After accepting the prompt, MICRON restores the active tab and selected binding when possible.\n" +
+                    "8. Use Export Report… to save an HTML, CSV, or JSON audit snapshot."),
+                new("Important Scope Note",
+                    "This tool manages local certificates, IIS bindings, HTTP.sys mappings, CCS settings/files, pre-staged handoff renewals, and website content relocation. It does NOT connect to the public internet, request ACME/Let's Encrypt certificates, or modify applicationHost.config via blind full-file restores.")
+            ]),
+
+        new(
+            HelpTopicKey.Elevation,
+            "2. Privilege Levels & UAC Elevation",
+            "What works in Read-Only mode vs. what requires Administrator privileges.",
+            [
+                new("Standard User (Read-Only Mode)",
+                    "When launched un-elevated:\n" +
+                    "• LocalMachine\\My certificate inspection and expiry posture work when readable.\n" +
+                    "• Live TLS (SNI) probes and Help / Settings viewing work.\n" +
+                    "• Reading applicationHost.config or netsh http show sslcert may fail with Access Denied on hardened IIS servers; when IIS discovery is denied, the status bar reports 'IIS discovery failed.' cleanly instead of pretending 0 bindings exist."),
+                new("Administrator Mode (Full Control)",
+                    "Click 'Relaunch as Administrator' in the bottom status bar (or File -> Relaunch as Administrator) to re-launch with a UAC elevation prompt.\n\n" +
+                    "Administrator rights are required for:\n" +
+                    "• Reading protected applicationHost.config sections cleanly\n" +
+                    "• Importing PFX files into LocalMachine\\My\n" +
+                    "• Assigning certificates, converting SSL mode (SNI / CCS), or restarting IIS sites\n" +
+                    "• Syncing HTTP.sys mappings or removing orphan HTTP.sys mappings\n" +
+                    "• Enabling, configuring, disabling, clearing, or restoring CCS settings & store files\n" +
+                    "• Removing unused LocalMachine certificates, running single/batch handoff renewals or binding rollbacks, and relocating website content.")
+            ]),
+
+        new(
+            HelpTopicKey.Bindings,
+            "3. HTTPS Bindings Tab",
+            "IIS binding discovery, IPv6 parsing, SslFlags interpretation, smart certificate assignment, and mode conversion.",
+            [
+                new("Columns Explained",
+                    "• Site / Site ID: IIS website name and numeric identifier.\n" +
+                    "• Binding: Full IIS BindingInformation string (supports IPv4, wildcard *, and bracketed IPv6 like [::]:443:host or [2001:db8::1]:443:).\n" +
+                    "• IP / Port / Host name: Parsed right-to-left so IPv6 colons never break host or port extraction.\n" +
+                    "• SSL flags / SSL mode: Exact raw integer SslFlags bitmask alongside human interpretation (Legacy IP:Port, SNI, CCS, or CCS + SNI).\n" +
+                    "• Thumbprint / Store / Subject / Expires / Cert status: Resolved certificate metadata from LocalMachine.\n" +
+                    "• TLS verify: Last live handshake result, served protocol (e.g. Tls13), issuer, and probe timestamp. Marked '[stale]' if IIS thumbprint changed after the probe."),
+                new("Smart Certificate Assignment",
+                    "Select any non-CCS binding and click 'Assign Certificate' (top bar) to open SmartCertificatePicker:\n" +
+                    "• Automatically ranks certificates by compatibility (valid dates, accessible private key, and matching SAN/CN for the binding's host name).\n" +
+                    "• Toggle 'Show only compatible certificates' to filter out expired/mismatched entries, or use 'Import PFX…' inline.\n" +
+                    "• Warns explicitly when changing a non-SNI binding that shares an IP:Port endpoint with other non-SNI sites.\n" +
+                    "• Write a v2 per-binding JSON backup + reference copy of applicationHost.config before applying changes.\n" +
+                    "• CCS bindings are intentionally blocked from traditional assignment because CCS resolves certificates by host-name.pfx filename rather than IIS binding hash."),
+                new("Protocol & Cipher Compliance Audit + Mode Conversion",
+                    "• Audit TLS / Ciphers…: Tests TLS 1.0, TLS 1.1, TLS 1.2, and TLS 1.3 handshakes individually against the binding, reports negotiated IANA cipher suites, flags deprecated TLS 1.0/1.1 acceptance or weak ciphers (RC4/3DES/DES/NULL/MD5), and surfaces non-compliant findings into Findings (N).\n" +
+                    "• Convert SSL mode…: Safely toggles SNI (bit 1) or CCS (bit 2) flags on an existing binding after confirmation.\n" +
+                    "• Restart IIS site…: Stops and starts the selected IIS website (useful if HTTP.sys/IIS holds onto a cached certificate handle after a swap)."),
+                new("Relocating Website Content",
+                    "Right-click an HTTPS binding and choose 'Move website content…'. Select an empty destination folder on a drive with enough free space. MICRON copies every IIS application and virtual directory, preserving NTFS DACLs with Robocopy; the site remains online for the initial copy and is stopped while the final sync and physical-path switch run.\n" +
+                    "The original folders remain in place after a successful switch. MICRON asks separately before removing them and refuses cleanup if another IIS site references an overlapping source path. Junctions and symbolic links must be handled manually before migration. Validate the site and its application-specific writable folders at the new location before removing the originals.\n" +
+                    "This does not relocate IIS access logs, application log/temp folders outside the configured physical paths, or Windows/IIS system temp directories; configure those separately."),
+                new("Context Menu & Cross-Tab Jumps",
+                    "Right-click any binding row to Verify TLS, Audit TLS Protocols & Ciphers, Assign Certificate, Generate CSR for Host, Inspect Certificate Details, Convert SSL Mode, Restart Site, Move website content, Copy Thumbprint/Host Name, or jump directly to the matching row in HTTP.sys Mappings, CCS Resolution, or Renewal Posture.")
+            ]),
+
+        new(
+            HelpTopicKey.Certificates,
+            "4. LocalMachine Certificates Tab",
+            "Inventory, hygiene analysis, CSR generation/completion, online revocation, and safe archival removal.",
+            [
+                new("Hygiene Classification",
+                    "Every certificate in LocalMachine\\My is cross-referenced against discovered IIS bindings AND HTTP.sys SSL mappings:\n" +
+                    "• In use (Green): Actively referenced by one or more IIS bindings or HTTP.sys mappings.\n" +
+                    "• Superseded (Amber): Same primary DNS name is already covered by a newer valid in-use certificate.\n" +
+                    "• Unused (Amber): Valid dates, not referenced by any binding or HTTP.sys mapping.\n" +
+                    "• EXPIRED (unused) (Red): Past NotAfter date and not currently referenced anywhere."),
+                new("Certificate Inspector & On-Demand CRL/OCSP Check",
+                    "Double-click any row or click 'Certificate details…' to view Subject, Issuer, Serial, Key Algorithm/Size, Key Usage, Server Authentication EKU, full DNS SAN list, offline chain status, and warnings.\n" +
+                    "Click 'Check Online Revocation (CRL/OCSP)' inside the Details dialog whenever you want an on-demand online CRL/OCSP verification with a 10-second timeout."),
+                new("CSR Generator & Pending Certificate Completion",
+                    "Click 'Generate CSR / Complete…' (or right-click a binding -> Generate CSR for Host…) to:\n" +
+                    "• Generate RSA (2048/3072/4096) or ECDSA (P-256/P-384) PEM CSRs backed by a non-exportable LocalMachine CNG key container.\n" +
+                    "• Complete CA-issued .cer / .crt / .pem / .p7b files directly into LocalMachine\\My (verifying public key SPKI match first and installing .p7b intermediate CA certificates into LocalMachine\\CA)."),
+                new("Safely Removing Unused Certificates",
+                    "• Use the 'Unused / expired only' checkbox to quickly review cleanup candidates.\n" +
+                    "• 'Remove unused cert…' requires Administrator, re-checks that the certificate is NOT referenced by IIS or HTTP.sys, exports a public .cer backup + metadata JSON into the backup folder first, and then removes it from LocalMachine\\My.")
+            ]),
+
+        new(
+            HelpTopicKey.HttpSys,
+            "5. HTTP.sys SSL Mappings Tab",
+            "Reconciling netsh http show sslcert kernel state against IIS configuration.",
+            [
+                new("How Discovery Works",
+                    "Runs 'netsh http show sslcert' (preferring json=enable where supported, with localized block-structure fallback) and reads HKLM\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\SslCcsBindingInfo for CCS port registrations."),
+                new("Reconciliation States",
+                    "• Matched (Green): IIS binding and HTTP.sys mapping agree on endpoint key and thumbprint/store.\n" +
+                    "• CCS Scoped (Green): For CCS + SNI bindings, matches either scoped hostname:port or bare ccs:<port> HTTP.sys registrations.\n" +
+                    "• MISMATCH (Red): IIS binding expects one certificate thumbprint/store, while HTTP.sys serves a different one.\n" +
+                    "• No HTTP.sys mapping (Red): IIS has an HTTPS binding configured, but kernel HTTP.sys has no matching sslcert entry.\n" +
+                    "• Orphan HTTP.sys mapping (Amber): HTTP.sys has an entry that no IIS binding uses."),
+                new("Dev Port Noise Filter & Repair Actions",
+                    "• Hide IIS Express / dev (44300–44399): Check this box above the grid to hide Visual Studio / IIS Express development bindings (ports 44300–44399) when no full IIS binding uses them.\n" +
+                    "• Issues only: Check this box to focus strictly on MISMATCH, missing mapping, and orphan entries.\n" +
+                    "• Sync HTTP.sys to IIS…: Updates HTTP.sys on the selected mismatched or missing endpoint to match IIS (requires Administrator).\n" +
+                    "• Remove orphan mapping…: Deletes the unreferenced HTTP.sys sslcert registration via netsh after confirmation (requires Administrator).\n" +
+                    "Click the top discovery status banner at any time to read full parse diagnostics and warnings.")
+            ]),
+
+        new(
+            HelpTopicKey.Ccs,
+            "6. Central Certificate Store (CCS) Tab",
+            "Managing IIS CCS configuration, store reachability, bindings resolution, and store files.",
+            [
+                new("Configuration & State Confirmation",
+                    "Confirmed using PowerShell Get-IISCentralCertProvider (with registry hints shown clearly as unverified if PowerShell fails). Use the bottom bar to:\n" +
+                    "• Re-read CCS state\n" +
+                    "• Configure / enable CCS…: Set UNC/local store folder, test folder reachability & PFX count inline, set share identity/password and global private-key password, or use 'Clear CCS settings…' (runs Clear-IISCentralCertProvider -Force).\n" +
+                    "• Disable CCS: Disables the provider while keeping a snapshot in Backups & Rollback.\n" +
+                    "Every enable, reconfigure, disable, or clear operation saves a restoreable CCS configuration snapshot beforehand."),
+                new("CCS Bindings vs. Store Files",
+                    "• Top grid ('CCS bindings'): Shows every IIS binding with the CCS flag and which host-name.pfx / _.wildcard filename IIS will look up.\n" +
+                    "• Bottom grid ('Store files'): Inventories all .pfx files in the CCS store folder, checking readability, private key presence, expiry, and whether the filename matches the certificate's DNS SANs/CN."),
+                new("Managing Store Files Safely",
+                    "• Import store file…: Copies a validated PFX into the CCS store named <host>.pfx only when that filename is unused. Manual imports never overwrite an existing file.\n" +
+                    "• Fix selected name…: Renames a misnamed .pfx to match a DNS SAN on the certificate (preferring names used by active CCS bindings, or offering RenameChoiceDialog when multiple SANs apply).\n" +
+                    "• Remove orphan file…: Backs up and removes a store .pfx that no CCS binding uses.\n" +
+                    "Confirmed handoff renewals may replace the matching CCS file after recording a recoverable backup; renames and orphan deletions are also undoable under Backups & Rollback.")
+            ]),
+
+        new(
+            HelpTopicKey.Renewal,
+            "7. Renewal Posture & Handoff Tab",
+            "Monitoring expiry risk and staging dry-run / single / batch PFX renewals.",
+            [
+                new("Handoff Folder Convention",
+                    $"Drop pre-issued renewal PFX files into:\n  {s.HandoffFolder}\n" +
+                    "(configurable under Settings…). Naming files as <host>.pfx (or exact SAN coverage) allows the app to automatically match handoff PFX files to expiring IIS bindings."),
+                new("Renewal Posture Columns & Verdicts",
+                    "Evaluates every IIS HTTPS binding against your configured Renewal Window (currently " + s.RenewalWindowDays + " days):\n" +
+                    "• EXPIRED / Due within N days / Missing / OK status sorted with highest urgency at the top.\n" +
+                    "• 'Handoff PFX' column shows whether a matching, valid, private-key-backed PFX is staged in the handoff folder."),
+                new("External ACME Client",
+                    "• Select the installed wacs.exe or Certify executable in Settings… and click 'Open ACME client…' on Renewal Posture.\n" +
+                    "• Manage ACME accounts, issuance, and renewal configuration inside that client. Configure it to export PFX files to the renewal handoff folder; MICRON stores only the client path and never handles ACME account credentials."),
+                new("Dry-Run Planning & Commits",
+                    "• Plan renewal (dry run)…: Validates handoff PFX matching (prompting once via SecurePasswordDialog if password-protected) and shows step-by-step actions with zero disk/IIS writes.\n" +
+                    "• Renew from handoff…: Commits renewal for the selected binding (either rotating the CCS store file or importing to LocalMachine\\My and rebinding IIS, with backup).\n" +
+                    "• Renew all ready…: Opens BatchRenewalDialog to dry-run scan, supply an optional shared PFX password, selectively check ready bindings, and execute sequential commits.\n" +
+                    "After committing LocalMachine renewals, the app can optionally restart the affected IIS site and re-verify live TLS automatically.")
+            ]),
+
+        new(
+            HelpTopicKey.Backups,
+            "8. Backups & Rollback Tab",
+            "Per-binding JSON rollbacks, CCS configuration snapshot restore, CCS store-file undo, and pruning.",
+            [
+                new("1. Binding Assignment Backups",
+                    "Every certificate assignment or LocalMachine renewal creates:\n" +
+                    "• A timestamped v2 JSON record describing ONLY that one binding (site name, BindingInformation, full SslFlags, previous thumbprint/store, and HTTP.sys mapping).\n" +
+                    "• A reference copy of applicationHost.config.\n" +
+                    "Click 'Restore selected binding' to restore just that binding's certificate and HTTP.sys mapping without overwriting unrelated IIS changes made afterwards."),
+                new("2. CCS Configuration Snapshots",
+                    "Lists snapshots recorded before every CCS enable, reconfigure, disable, or clear action. Click 'Restore CCS settings…' to re-apply a previous Enabled state, StorePath, and ShareIdentity (note: passwords are never stored in snapshots, so enter passwords if required)."),
+                new("3. CCS Store File Backups",
+                    "Lists backups from store-file imports, rotations, renames, and orphan removals. Click 'Restore selected store file' to put the previous PFX bytes back or undo a rename/import."),
+                new("Backup Health & Retention Pruning",
+                    $"Each row displays a 'Restorable' check verifying backup integrity.\n" +
+                    $"Current retention settings: {s.BackupRetentionDays} days (0 = keep forever), keeping at least {s.BackupKeepMinPerTarget} backup(s) per target. Click 'Prune old backups…' to preview and clean older records.")
+            ]),
+
+        new(
+            HelpTopicKey.TlsAndFindings,
+            "9. Live TLS (SNI) Verification, Findings & Reports",
+            "Real handshake verification, topology conflict detection, and HTML/CSV/JSON exports.",
+            [
+                new("How Live TLS Verification Works",
+                    "• Verify TLS (SNI): Probes all discovered bindings concurrently on the local server.\n" +
+                    "• Verify Selected: Probes only the highlighted binding row.\n" +
+                    "Connects locally to the binding's explicit IP (or 127.0.0.1 for wildcard * bindings) on the binding port, sending the binding HostName as TLS SNI when non-empty.\n" +
+                    "Captures the live certificate even if expired, untrusted, or mismatched, then evaluates:\n" +
+                    "  - Hostname match against SANs/CN (supports exact names and single leftmost wildcard *.example.com)\n" +
+                    "  - Validity dates\n" +
+                    "  - Offline X509Chain trust build (revocation checking is disabled because probe runs offline)\n" +
+                    "  - TLS protocol (e.g. Tls13) and issuer.\n" +
+                    "Results are cached across Refresh IIS and tagged '[stale]' if the binding's configured thumbprint changes."),
+                new("Interactive Topology Findings (Quick Fixes)",
+                    "Click 'Findings (N)' (or press F8) to open the filterable, color-coded Findings explorer covering:\n" +
+                    "• Wrong certificate bound to a domain or subdomain (detected both statically on discovery and during live TLS probes)\n" +
+                    "• Deprecated TLS 1.0/1.1 protocols or weak ciphers detected by 'Audit TLS / Ciphers…'\n" +
+                    "• Expired, missing-store, or missing-private-key certificates on active bindings\n" +
+                    "• Shared non-SNI IP:Port endpoint conflicts and duplicate host:port bindings\n" +
+                    "• IIS vs. HTTP.sys mismatches or missing kernel mappings and CCS resolution/naming errors.\n" +
+                    "Double-click any finding (or click 'Quick fix selected…') to jump to the row and launch its remediation workflow directly."),
+                new("Compliance Reports (HTML / CSV / JSON)",
+                    "Click 'Export Report…' (or Ctrl+E) to generate a complete timestamped audit report containing bindings, TLS probe issuers/versions, HTTP.sys mappings, certificates, CCS posture, renewal readiness, and Findings in HTML (interactive styled summary), CSV, or structured JSON.")
+            ]),
+
+        new(
+            HelpTopicKey.SecurityAndSettings,
+            "10. Settings, Security & Passwords",
+            "Application configuration paths and credential handling guarantees.",
+            [
+                new("Application Settings",
+                    $"Open Settings… (from toolbar or File -> Settings…) to configure:\n" +
+                    $"• Renewal warning window (days before expiry flagged as Due): {s.RenewalWindowDays}\n" +
+                    $"• Renewal handoff folder: {s.HandoffFolder}\n" +
+                    $"• Backup folder: {s.BackupFolder}\n" +
+                    $"• Backup retention days (0 = never expire on age): {s.BackupRetentionDays}\n" +
+                    $"• Minimum backups kept per target: {s.BackupKeepMinPerTarget}\n\n" +
+                    $"Persisted as JSON at:\n  {AppSettingsService.DefaultSettingsPath}"),
+                new("Password & Private-Key Security Guarantees",
+                    "• PFX passwords and CCS share/key passwords entered in dialogs are captured into read-only SecureString instances, marshaled natively when needed, and immediately cleared/disposed.\n" +
+                    "• Passwords are NEVER written to logs, JSON backups, CCS snapshots, or exported reports.\n" +
+                    "• Imported PFX certificates in LocalMachine\\My use MachineKeySet without ExportableKey flags, protecting private keys on disk.")
+            ]),
+
+        new(
+            HelpTopicKey.Troubleshooting,
+            "11. Troubleshooting & Known Limitations",
+            "Diagnosing common permission, IIS, HTTP.sys, CCS, and TLS issues.",
+            [
+                new("System Readiness Check",
+                    "Choose Help → Run System Readiness Check… for one report covering elevation, IIS HTTPS bindings, HTTP.sys mappings, CCS access, backup-folder access, and ACME client/handoff readiness. Writable-folder checks use temporary files that are deleted immediately. Review Findings for settings or inventory read warnings."),
+                new("Status bar says 'IIS discovery failed.'",
+                    "Reading C:\\Windows\\System32\\inetsrv\\config\\applicationHost.config typically requires Administrator privileges. Click 'Relaunch as Administrator' in the bottom-right corner and accept the UAC prompt."),
+                new("HTTP.sys discovery fails or shows parse warnings",
+                    "Ensure the account can execute 'netsh http show sslcert' and query HKLM\\SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters. On non-English Windows builds, structural block parsing recovers ip:port and hostname:port entries automatically; CCS port blocks rely on SslCcsBindingInfo registry confirmation."),
+                new("TLS probe still shows the old certificate after renewal",
+                    "HTTP.sys or the IIS worker/listener may cache an SSL session or handle. Right-click the binding row -> 'Restart IIS Site…' (or accept the automatic restart prompt during renewal) and run 'Verify Selected' again."),
+                new("CCS bindings show Disabled / Unconfirmed / File Not Found",
+                    "• IIS Central Certificate Store feature must be installed in Windows Features (Web-CertProvider).\n" +
+                    "• Enable/configure CCS via the Central Certificate Store tab (confirmed by Get-IISCentralCertProvider).\n" +
+                    "• Verify store files follow <host>.pfx (or _.domain.tld.pfx for wildcards), contain an accessible private key, and use the CCS global private-key password if configured."),
+                new("Certificate chain reports errors in isolated environments",
+                    "Offline chain checks rely on the server's LocalMachine Intermediate & Trusted Root CA stores. Online CRL/OCSP revocation is intentionally not evaluated during discovery or TLS probing — perform an online trust verification separately when required.")
+            ]),
+
+        new(
+            HelpTopicKey.Shortcuts,
+            "12. Keyboard Shortcuts & UI Tips",
+            "Productivity shortcuts, filtering syntax, sorting, and mouse actions.",
+            [
+                new("Keyboard Shortcuts",
+                    "• F1          — Open this Help Center\n" +
+                    "• F5          — Refresh IIS, Certificates, HTTP.sys, CCS, Renewal, and Backups\n" +
+                    "• F8          — Open interactive Findings explorer\n" +
+                    "• Ctrl+I      — Import PFX into LocalMachine\\My\n" +
+                    "• Ctrl+E      — Export Compliance Report (HTML / CSV / JSON)\n" +
+                    "• Ctrl+1..7   — Switch directly between Tabs 1 through 7\n" +
+                    "• Alt+F4      — Exit application\n" +
+                    "• Esc         — Close modal dialogs (Help, About, Settings, Details, Findings, CSR, Pickers)"),
+                new("Grid Sorting & Filtering",
+                    "• Column sorting: Click any column header to sort ascending/descending.\n" +
+                    "• Multi-term filtering: Search bars split words by spaces and require EVERY word to match anywhere in the row (for example: 'contoso 443 expired'). Click 'Clear' to reset."),
+                new("Mouse & Context Actions",
+                    "• Double-click a row on HTTPS Bindings, LocalMachine Certificates, or CCS Store Files to open full Certificate Details.\n" +
+                    "• Double-click a row in Findings (N) to jump straight to that binding/mapping and open its recommended quick fix.\n" +
+                    "• Right-click rows for quick actions and one-click cross-tab navigation.\n" +
+                    "• Click any truncated status banner on HTTP.sys, CCS, or Renewal tabs to open the full copyable text report.")
+            ]),
+
+        new(
+            HelpTopicKey.FarmAndCli,
+            "13. Web Farm (Multi-Server) & CLI Audit Mode",
+            "Multi-server WinRM web-farm consistency checks and headless Task Scheduler automation (--audit).",
+            [
+                new("Web Farm (Multi-Server) Tab",
+                    "Compare HTTPS bindings, certificate thumbprints, expiry, and CCS status across multiple IIS nodes from one view:\n" +
+                    "• Enter comma-separated hostnames (for example: localhost, web02, web03.corp.local) and click 'Audit Farm' (or 'Save servers' to persist in Settings).\n" +
+                    "• The local host is read directly; remote hosts are queried concurrently via PowerShell Invoke-Command (WinRM).\n" +
+                    "• The 'Farm consistency' column highlights nodes in Red ('DRIFT') whenever servers serve different thumbprints or SSL modes for the same host:port, and Amber when a binding exists on only some servers.\n" +
+                    "• Click 'Export Farm CSV…' to export the cross-server inventory table."),
+                new("Headless CLI Audit Mode (Task Scheduler / CI)",
+                    "Run MICRON-IIS-SSL-Manager.exe headlessly without launching the desktop UI:\n" +
+                    "  MICRON-IIS-SSL-Manager.exe --audit [--tls] [--tls-audit] [--export report.json] [--window 30] [--fail-on-warn]\n\n" +
+                    "Flags:\n" +
+                    "  --audit         Runs IIS/HTTP.sys/CCS/Renewal discovery & prints Findings summary\n" +
+                    "  --tls           Also probes live TLS (SNI) on every discovered binding\n" +
+                    "  --tls-audit     Audits TLS 1.0/1.1/1.2/1.3 & weak cipher compliance per binding\n" +
+                    "  --export <path> Saves a full .json, .csv, or .html audit report\n" +
+                    "  --window <days> Overrides the Settings renewal warning window\n" +
+                    "  --fail-on-warn  Causes Warnings or due renewals to return exit code 2\n\n" +
+                    "Automation Exit Codes:\n" +
+                    "  0 = Healthy (no Critical findings; or Warnings ignored without --fail-on-warn)\n" +
+                    "  2 = Critical findings / host mismatches / TLS compliance issues detected\n" +
+                    "  3 = Discovery/runtime error (for example missing Administrator permissions)")
+            ])
+    ];
+}

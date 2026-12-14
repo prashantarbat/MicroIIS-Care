@@ -1,0 +1,110 @@
+using MicronIISSSLManager.Models;
+
+namespace MicronIISSSLManager.UI;
+
+/// <summary>
+/// Interactive filterable Findings explorer allowing operators to double-click any conflict,
+/// wrong-domain certificate, HTTP.sys drift, or CCS error to jump or launch its remediation flow.
+/// </summary>
+public sealed class FindingsDialog : Form
+{
+    private readonly IReadOnlyList<HealthFinding> _all;
+    private readonly DataGridView _grid = new();
+    private readonly TextBox _filter;
+    private readonly Action<HealthFinding, bool> _onExecuteFinding;
+
+    public FindingsDialog(
+        IReadOnlyList<HealthFinding> findings,
+        int bindingCount,
+        int mappingCount,
+        Action<HealthFinding, bool> onExecuteFinding)
+    {
+        _all = findings;
+        _onExecuteFinding = onExecuteFinding;
+
+        Text = $"Binding & Topology Health Findings ({findings.Count})";
+        GridHelper.ApplyAppIcon(this);
+        Width = 1080;
+        Height = 620;
+        MinimumSize = new Size(760, 420);
+        StartPosition = FormStartPosition.CenterParent;
+
+        var summary = new Label
+        {
+            Text = BuildSummary(findings, bindingCount, mappingCount)
+        };
+        var banner = GridHelper.CreateBanner(summary, shaded: true);
+
+        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter);
+        _filter.TextChanged += (_, _) => ApplyFilter();
+
+        GridHelper.Configure(_grid);
+        GridHelper.AttachRowTone<HealthFinding>(_grid, f =>
+            f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? RowTone.Bad
+            : f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) ? RowTone.Warn
+            : RowTone.Normal);
+
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0) TriggerSelected(runRemediation: true);
+        };
+
+        var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
+        var copy = new Button { Text = "Copy all" };
+        copy.Click += (_, _) =>
+        {
+            var text = _all.Count == 0
+                ? "No findings."
+                : string.Join(Environment.NewLine, _all.Select((f, i) => $"{i + 1}. [{f.Severity}] {f.Category} | {f.Target}: {f.Message}"));
+            Clipboard.SetText(text);
+            copy.Text = "Copied";
+        };
+        var jumpBtn = new Button { Text = "Jump to row" };
+        jumpBtn.Click += (_, _) => TriggerSelected(runRemediation: false);
+        var fixBtn = new Button { Text = "Quick fix selected…" };
+        fixBtn.Click += (_, _) => TriggerSelected(runRemediation: true);
+
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, jumpBtn, fixBtn);
+
+        Controls.Add(_grid);
+        Controls.Add(filterBar);
+        Controls.Add(banner);
+        Controls.Add(bottom);
+        CancelButton = close;
+
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        var q = _filter.Text;
+        var filtered = _all.Where(f =>
+                GridHelper.MatchesAny(q, f.Severity, f.Category, f.Target, f.Message, f.ActionLabel))
+            .OrderBy(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? 0
+                : f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) ? 1
+                : 2)
+            .ThenBy(f => f.Category, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(f => f.Target, StringComparer.OrdinalIgnoreCase);
+        GridHelper.Bind(_grid, filtered);
+    }
+
+    private static string BuildSummary(IReadOnlyList<HealthFinding> findings, int bindingCount, int mappingCount)
+    {
+        var critical = findings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        var warnings = findings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+        return $"Checked {bindingCount} IIS HTTPS binding(s) and {mappingCount} Windows SSL mapping(s): " +
+               $"{critical} critical, {warnings} warning(s). Critical items appear first. " +
+               "Select a row to see its recommended next step; choose Quick fix only after reviewing it.";
+    }
+
+    private void TriggerSelected(bool runRemediation)
+    {
+        if (_grid.CurrentRow?.DataBoundItem is not HealthFinding finding)
+        {
+            MessageBox.Show(this, "Select a finding row first.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        Close();
+        _onExecuteFinding(finding, runRemediation);
+    }
+}

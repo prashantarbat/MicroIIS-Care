@@ -1,0 +1,656 @@
+using MicronIISSSLManager.Models;
+using MicronIISSSLManager.Services;
+using MicronIISSSLManager.UI;
+
+namespace MicronIISSSLManager;
+
+public sealed partial class MainForm
+{
+    private sealed record DiscoveryResult(
+        IReadOnlyList<BindingRecord> Bindings,
+        IReadOnlyList<CertificateRecord> Certificates,
+        HttpSysSslDiscovery Mappings,
+        IReadOnlyList<BindingBackupRecord> Backups,
+        IReadOnlyList<CcsBackupRecord> CcsSnapshots,
+        IReadOnlyList<CcsFileBackupRecord> CcsFileBackups,
+        CcsState Ccs,
+        IReadOnlyList<CcsCertificateFile> CcsFiles,
+        IReadOnlyList<CcsBindingResolution> CcsRows,
+        RenewalHandoffInventory Handoff,
+        IReadOnlyList<string> HealthFindings,
+        IReadOnlyList<string> DataWarnings,
+        string IisError,
+        string CertificateError);
+
+    private async void RefreshData()
+    {
+        if (_refreshing || _ccsBusy)
+        {
+            _refreshPending = true;
+            return;
+        }
+
+        if (!CheckIisBeforeRefresh()) return;
+
+        _refreshing = true;
+        UpdateActionButtons();
+
+        try
+        {
+            do
+            {
+                _refreshPending = false;
+                await RunDiscoveryAsync();
+            }
+            while (_refreshPending && !IsDisposed);
+        }
+        finally
+        {
+            _refreshing = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private bool CheckIisBeforeRefresh()
+    {
+        var check = IisInstallationService.Check();
+        _iisInstallationStatus = check.Status;
+        if (check.Status == IisInstallationStatus.Installed)
+            return true;
+
+        _hasCompletedDiscovery = true;
+        _iisDiscoveryAvailable = false;
+        _certificateInventoryAvailable = false;
+        UpdateActionButtons();
+
+        if (check.Status == IisInstallationStatus.NotInstalled)
+        {
+            _status.Text = "IIS is not installed. Install IIS Web Server and management components, then select Refresh IIS.";
+            if (!_iisPreflightWarningShown)
+            {
+                MessageBox.Show(
+                    this,
+                    $"{check.Detail}{Environment.NewLine}{Environment.NewLine}" +
+                    "MICRON IIS SSL Manager needs IIS Web Server and its management components to inspect or manage website bindings. " +
+                    "Install IIS, then click Refresh IIS to continue.",
+                    "IIS is not installed",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                _iisPreflightWarningShown = true;
+            }
+            return false;
+        }
+
+        _status.Text = "IIS installation could not be confirmed. Attempting to read IIS; see the setup check if discovery fails.";
+        if (!_iisPreflightWarningShown)
+        {
+            MessageBox.Show(
+                this,
+                $"{check.Detail}{Environment.NewLine}{Environment.NewLine}" +
+                "MICRON will attempt IIS discovery. If it fails, verify the IIS Web Server role, management components, and access permissions.",
+                "Could not confirm IIS installation",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            _iisPreflightWarningShown = true;
+        }
+        return true;
+    }
+
+    private async Task RunDiscoveryAsync()
+    {
+        _status.Text = "Discovering IIS bindings, certificates, HTTP.sys mappings, and CCS state…";
+
+        try
+        {
+            var settings = _settings;
+            var discovery = await Task.Run(() => Discover(settings));
+            if (IsDisposed) return;
+
+            ReapplyProbeCache(discovery.Bindings);
+
+            var rows = SslMappingReconciler.Reconcile(
+                discovery.Bindings,
+                discovery.Mappings,
+                iisInventoryAvailable: discovery.IisError.Length == 0);
+
+            var hygiene = CertificateHygieneService.Analyze(
+                discovery.Certificates,
+                discovery.Bindings,
+                discovery.Mappings,
+                DateTime.Now);
+
+            BackupService.EvaluateHealth(discovery.Backups, discovery.CcsFileBackups);
+
+            _bindingRows = discovery.Bindings;
+            _certRows = hygiene;
+            _mappingRows = rows;
+            _rawMappings = discovery.Mappings.Mappings;
+            _httpSysLatest = discovery.Mappings;
+            _iisDiscoveryAvailable = discovery.IisError.Length == 0;
+            if (_iisDiscoveryAvailable)
+                _iisInstallationStatus = IisInstallationStatus.Installed;
+            _certificateInventoryAvailable = discovery.CertificateError.Length == 0;
+            _ccsLatest = discovery.Ccs;
+            _ccsRows = discovery.CcsRows;
+            _ccsFileRows = discovery.CcsFiles;
+            _handoffInventory = discovery.Handoff;
+            _backupRows = discovery.Backups;
+            _ccsSnapshotRows = discovery.CcsSnapshots;
+            _ccsFileBackupRows = discovery.CcsFileBackups;
+            _dataWarnings = discovery.DataWarnings;
+            RefreshHealthFindings();
+            _hasCompletedDiscovery = true;
+
+            ApplyBindingsFilter();
+            ApplyCertificatesFilter();
+            ApplyMappingsFilter();
+            GridHelper.Bind(_ccsBindings, discovery.CcsRows);
+            ApplyCcsFilesFilter();
+            GridHelper.Bind(_backups, discovery.Backups);
+            GridHelper.Bind(_ccsSnapshots, discovery.CcsSnapshots);
+            GridHelper.Bind(_ccsFileBackups, discovery.CcsFileBackups);
+            GridHelper.Bind(_handoffGrid, discovery.Handoff.Files);
+
+            _ccsStatus.Text = CcsService.Describe(discovery.Ccs, discovery.CcsFiles, discovery.CcsRows);
+            _toolTip.SetToolTip(_ccsStatus, _ccsStatus.Text);
+
+            _handoffCaption.Text = discovery.Handoff.FolderExists
+                ? $"Handoff folder ({discovery.Handoff.Folder}): {discovery.Handoff.Files.Count} PFX file(s), {discovery.Handoff.Files.Count(f => f.Usable)} immediately usable"
+                : discovery.Handoff.Error;
+
+            UpdateRenewalPosture(discovery.Bindings, discovery.CcsRows, discovery.CcsFiles, discovery.Handoff);
+
+            _mappingState.Text = DescribeMappings(discovery);
+            _toolTip.SetToolTip(_mappingState, _mappingState.Text);
+
+            _status.Text = Summarize(discovery, rows);
+            if (_resumeState is not null && !_resumeApplied)
+                ApplyResumeState();
+            UpdateActionButtons();
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            _hasCompletedDiscovery = true;
+            _iisDiscoveryAvailable = false;
+            _certificateInventoryAvailable = false;
+            _mappingState.Text = $"Discovery failed: {ex.Message}";
+            MessageBox.Show(this, ex.Message, "Discovery error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "Discovery failed. Check IIS role, permissions, and application dependencies.";
+            UpdateActionButtons();
+        }
+    }
+
+    private DiscoveryResult Discover(AppSettings settings)
+    {
+        var dataWarnings = new List<string>();
+        if (_settingsLoadWarning.Length > 0)
+            dataWarnings.Add(_settingsLoadWarning);
+
+        IReadOnlyList<BindingRecord> bindings = Array.Empty<BindingRecord>();
+        IReadOnlyList<CertificateRecord> certificates = Array.Empty<CertificateRecord>();
+        var iisError = "";
+        var certificateError = "";
+
+        try { bindings = _iis.GetHttpsBindings(settings.RenewalWindowDays); }
+        catch (Exception ex) { iisError = ex.Message; }
+        if (iisError.Length > 0)
+            dataWarnings.Add($"IIS discovery failed: {iisError}");
+
+        try { certificates = _certs.GetMachineCertificates(); }
+        catch (Exception ex) { certificateError = ex.Message; }
+        if (certificateError.Length > 0)
+            dataWarnings.Add($"Certificate inventory failed: {certificateError}");
+
+        IReadOnlyList<BindingBackupRecord> backups = Array.Empty<BindingBackupRecord>();
+        IReadOnlyList<CcsBackupRecord> ccsSnapshots = Array.Empty<CcsBackupRecord>();
+        IReadOnlyList<CcsFileBackupRecord> ccsFileBackups = Array.Empty<CcsFileBackupRecord>();
+        try
+        {
+            backups = _backup.GetBackups(out var bindingBackupWarnings);
+            dataWarnings.AddRange(bindingBackupWarnings);
+        }
+        catch (Exception ex)
+        {
+            dataWarnings.Add($"Binding backups could not be read: {ex.Message}");
+        }
+        try
+        {
+            ccsSnapshots = _backup.GetCcsSnapshots(out var ccsSnapshotWarnings);
+            dataWarnings.AddRange(ccsSnapshotWarnings);
+        }
+        catch (Exception ex)
+        {
+            dataWarnings.Add($"CCS configuration snapshots could not be read: {ex.Message}");
+        }
+        try
+        {
+            ccsFileBackups = _backup.GetCcsFileBackups(out var ccsFileBackupWarnings);
+            dataWarnings.AddRange(ccsFileBackupWarnings);
+        }
+        catch (Exception ex)
+        {
+            dataWarnings.Add($"CCS file backups could not be read: {ex.Message}");
+        }
+
+        var ccs = new CcsState { Availability = CcsAvailability.Unconfirmed, Detail = "CCS state was not read." };
+        IReadOnlyList<CcsCertificateFile> ccsFiles = Array.Empty<CcsCertificateFile>();
+        IReadOnlyList<CcsBindingResolution> ccsRows = Array.Empty<CcsBindingResolution>();
+
+        try
+        {
+            ccs = _ccs.ReadState();
+            if (ccs.StoreReadable)
+            {
+                var storeFilesError = "";
+                ccsFiles = _ccs.ReadStoreFiles(ccs.StorePath, out storeFilesError);
+                if (storeFilesError.Length > 0)
+                    dataWarnings.Add(storeFilesError);
+            }
+            ccsRows = _ccs.ResolveBindings(bindings, ccsFiles, ccs);
+        }
+        catch (Exception ex)
+        {
+            ccs = new CcsState { Availability = CcsAvailability.Unconfirmed, Detail = $"CCS inspection failed: {ex.Message}" };
+            dataWarnings.Add(ccs.Detail);
+        }
+
+        var httpSys = _httpSys.GetSslMappings();
+        if (!httpSys.Succeeded)
+            dataWarnings.Add($"HTTP.sys mapping discovery failed: {httpSys.Error}");
+        dataWarnings.AddRange(httpSys.Warnings.Select(warning => $"HTTP.sys discovery warning: {warning}"));
+
+        var handoff = _renewalHandoff.Read(settings.HandoffFolder);
+        var findings = iisError.Length == 0
+            ? IisService.AnalyzeBindingHealth(bindings, httpSys, ccs, ccsRows)
+            : Array.Empty<string>();
+        dataWarnings.AddRange(ccs.Warnings.Select(warning => $"CCS discovery warning: {warning}"));
+
+        return new DiscoveryResult(
+            bindings, certificates, httpSys, backups, ccsSnapshots, ccsFileBackups,
+            ccs, ccsFiles, ccsRows, handoff, findings, dataWarnings, iisError, certificateError);
+    }
+
+    private void SaveFilterPreferences()
+    {
+        var updated = (_settings with
+        {
+            HideDevHttpSysPorts = _hideDevHttpSys.Checked,
+            HttpSysIssuesOnly = _httpSysIssuesOnly.Checked,
+            UnusedExpiredCertsOnly = _certUnusedOnly.Checked
+        }).Normalized();
+        var save = _settingsService.Save(updated);
+        _settings = updated;
+        if (!save.Ok)
+            _status.Text = save.Error;
+    }
+
+    private void ApplyBindingsFilter()
+    {
+        var q = _bindFilter.Text;
+        var filtered = _bindingRows.Where(b =>
+            GridHelper.MatchesAny(q, b.SiteName, b.BindingInformation, b.HostName, b.CertificateThumbprint, b.CertificateSubject, b.CertificateStatus, b.LiveTls, b.SslMode));
+        GridHelper.Bind(_bindings, filtered);
+    }
+
+    private void ApplyCertificatesFilter()
+    {
+        var q = _certFilter.Text;
+        var filtered = _certRows.Where(c =>
+            (!_certUnusedOnly.Checked || c.CanRemove || c.IsExpired) &&
+            GridHelper.MatchesAny(q, c.Subject, c.DnsNames, c.Thumbprint, c.Issuer, c.Usage, c.UsedBy));
+        GridHelper.Bind(_certificates, filtered);
+    }
+
+    private void ApplyMappingsFilter()
+    {
+        var q = _mapFilter.Text;
+        var filtered = _mappingRows.Where(m =>
+            (!_hideDevHttpSys.Checked || !SslMappingReconciler.IsDevNoise(m)) &&
+            (!_httpSysIssuesOnly.Checked || SslMappingReconciler.IsIssue(m)) &&
+            GridHelper.MatchesAny(q, m.Endpoint, m.EndpointType, m.IisBinding, m.ServedCertificate, m.Status, m.SslMode));
+        GridHelper.Bind(_mappings, filtered);
+    }
+
+    private void ApplyCcsFilesFilter()
+    {
+        var q = _ccsFileFilter.Text;
+        var filtered = _ccsFileRows.Where(f =>
+            GridHelper.MatchesAny(q, f.FileName, f.Subject, f.DnsNames, f.Thumbprint, f.Naming, f.Status));
+        GridHelper.Bind(_ccsFiles, filtered);
+    }
+
+    private void ApplyRenewalFilter()
+    {
+        var q = _renewalFilter.Text;
+        var filtered = _renewalRows.Where(r =>
+            GridHelper.MatchesAny(q, r.SiteName, r.BindingInformation, r.HostName, r.ServedBy, r.Certificate, r.Verdict, r.Handoff));
+        GridHelper.Bind(_renewal, filtered);
+    }
+
+    private void ReapplyProbeCache(IReadOnlyList<BindingRecord> bindings)
+    {
+        foreach (var b in bindings)
+        {
+            if (!_probeCache.TryGetValue(BindingIdentity(b), out var cached))
+                continue;
+
+            ApplyProbeResult(b, cached.Result, cached.ProbedAt);
+            if (!string.Equals(IisService.Normalize(b.CertificateThumbprint), IisService.Normalize(cached.ExpectedThumbprint), StringComparison.Ordinal))
+                b.LiveTls += " [stale: IIS binding changed]";
+        }
+    }
+
+    private void VerifyTlsAll() => RunVerifyTls(_bindingRows.ToList());
+
+    private void VerifySelectedBinding()
+    {
+        if (SelectedBinding() is not { } binding)
+        {
+            Notify("Select an HTTPS binding in the HTTPS Bindings tab first.", "Nothing selected");
+            return;
+        }
+        RunVerifyTls([binding]);
+    }
+
+    private async void RunVerifyTls(IReadOnlyList<BindingRecord> targets)
+    {
+        if (_probing) return;
+        if (targets.Count == 0)
+        {
+            Notify("Refresh first: there are no discovered HTTPS bindings to verify.", "Nothing to verify");
+            return;
+        }
+
+        _probing = true;
+        UpdateActionButtons();
+        _status.Text = $"Probing {targets.Count} HTTPS binding(s) with a live TLS handshake…";
+
+        try
+        {
+            var results = await Task.Run(() => ProbeAllAsync(targets));
+            if (IsDisposed) return;
+
+            var now = DateTime.Now;
+            var byBinding = results
+                .GroupBy(r => BindingIdentity(r.Binding))
+                .ToDictionary(group => group.Key, group => group.First());
+
+            var applied = 0;
+            foreach (var row in _bindingRows)
+            {
+                if (!byBinding.TryGetValue(BindingIdentity(row), out var entry))
+                    continue;
+
+                _probeCache[BindingIdentity(row)] = (entry.Result, row.CertificateThumbprint, now);
+                ApplyProbeResult(row, entry.Result, now);
+                applied++;
+            }
+
+            ApplyBindingsFilter();
+            RefreshHealthFindings();
+            if (!_ccsBusy)
+                UpdateRenewalPosture();
+            else
+                UpdateDashboard();
+
+            var failed = results.Count(r => !r.Result.Succeeded);
+            var status = $"TLS probe: {results.Count - failed} of {results.Count} binding(s) answered with a certificate; {failed} did not.";
+            if (applied < results.Count)
+                status += $" {results.Count - applied} result(s) were discarded because those bindings changed during the probe.";
+
+            _status.Text = status + " Revocation is not checked by the probe.";
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            MessageBox.Show(this, ex.Message, "TLS verification failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "TLS verification failed.";
+        }
+        finally
+        {
+            _probing = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private async Task<List<(BindingRecord Binding, TlsProbeResult Result)>> ProbeAllAsync(IReadOnlyList<BindingRecord> bindings)
+    {
+        using var gate = new SemaphoreSlim(8);
+        var tasks = bindings.Select(async binding =>
+        {
+            await gate.WaitAsync();
+            try { return (binding, await _tlsProbe.ProbeAsync(binding)); }
+            finally { gate.Release(); }
+        });
+        return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    private static string BindingIdentity(BindingRecord binding) =>
+        $"{binding.SiteId}|{binding.BindingInformation}";
+
+    private static void ApplyProbeResult(BindingRecord binding, TlsProbeResult result, DateTime probedAt)
+    {
+        binding.LiveTlsProbedAt = probedAt;
+        binding.LiveTlsThumbprint = result.ServedThumbprint;
+        binding.LiveTlsVersion = result.TlsVersion;
+        binding.LiveTlsIssuer = result.ServedIssuer;
+
+        if (!result.Succeeded)
+        {
+            binding.LiveTls = $"Failed — {result.Error}";
+            binding.LiveTlsServed = "";
+            binding.LiveTlsHostMatch = "";
+            binding.LiveTlsChainStatus = "";
+            binding.LiveTlsExpiry = "";
+            return;
+        }
+
+        binding.LiveTls = $"{result.Status} ({result.TlsVersion})";
+        binding.LiveTlsServed = result.ServedDisplay;
+        binding.LiveTlsHostMatch = result.HostNameMatch;
+        binding.LiveTlsChainStatus = result.ChainStatus;
+        binding.LiveTlsExpiry = result.Expiry;
+    }
+
+    private void UpdateRenewalPosture() =>
+        UpdateRenewalPosture(_bindingRows, _ccsRows, _ccsFileRows, _handoffInventory);
+
+    private void UpdateRenewalPosture(
+        IReadOnlyList<BindingRecord> bindings,
+        IReadOnlyList<CcsBindingResolution> ccsRows,
+        IReadOnlyList<CcsCertificateFile> ccsFiles,
+        RenewalHandoffInventory handoff)
+    {
+        _renewalRows = RenewalService.Build(bindings, ccsRows, ccsFiles, DateTime.Now, _settings.RenewalWindowDays, handoff);
+        ApplyRenewalFilter();
+        _renewalState.Text = RenewalService.Describe(_renewalRows, _settings.RenewalWindowDays);
+        _toolTip.SetToolTip(_renewalState, _renewalState.Text);
+    }
+
+    private void RefreshHealthFindings()
+    {
+        var combined = _iisDiscoveryAvailable
+            ? IisService.AnalyzeDetailedHealth(_bindingRows, _httpSysLatest, _ccsLatest, _ccsRows).ToList()
+            : new List<HealthFinding>();
+        foreach (var pf in _protocolFindings.Values)
+            combined.Add(pf);
+        foreach (var warning in _dataWarnings)
+        {
+            combined.Add(new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "Incomplete inventory",
+                Target = "Application data",
+                Message = warning
+            });
+        }
+
+        _detailedFindings = combined;
+        _healthFindingList = combined.Select(f => $"[{f.Severity}] {f.Message}").ToList();
+        _healthFindings.Text = $"Findings ({_detailedFindings.Count})";
+    }
+
+    private void ShowHealthFindings()
+    {
+        using var dlg = new FindingsDialog(
+            _detailedFindings,
+            _bindingRows.Count,
+            _rawMappings.Count,
+            ExecuteFindingAction);
+        dlg.ShowDialog(this);
+    }
+
+    private void ExecuteFindingAction(HealthFinding finding, bool runRemediation)
+    {
+        switch (finding.ActionKind)
+        {
+            case FindingActionKind.AssignCertificate:
+            case FindingActionKind.InspectBinding:
+            case FindingActionKind.ProbeTls:
+            case FindingActionKind.AuditTlsProtocols:
+                _tabs.SelectedTab = _bindTab;
+                if (!string.IsNullOrWhiteSpace(finding.BindingInformation))
+                {
+                    SelectRow(_bindings, (BindingRecord b) =>
+                        string.Equals(b.SiteName, finding.SiteName, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(b.BindingInformation, finding.BindingInformation, StringComparison.OrdinalIgnoreCase));
+                }
+                if (runRemediation)
+                {
+                    if (finding.ActionKind == FindingActionKind.AssignCertificate) AssignSelected();
+                    else if (finding.ActionKind == FindingActionKind.ProbeTls) VerifySelectedBinding();
+                    else if (finding.ActionKind == FindingActionKind.AuditTlsProtocols) AuditSelectedBindingTls();
+                    else InspectSelectedBindingCert();
+                }
+                break;
+
+            case FindingActionKind.SyncHttpSys:
+            case FindingActionKind.RemoveOrphanMapping:
+                _tabs.SelectedTab = _mapTab;
+                if (!string.IsNullOrWhiteSpace(finding.EndpointKey))
+                {
+                    SelectRow(_mappings, (SslMappingRow m) =>
+                        string.Equals(m.Endpoint, finding.EndpointKey, StringComparison.OrdinalIgnoreCase));
+                }
+                if (runRemediation)
+                {
+                    if (finding.ActionKind == FindingActionKind.SyncHttpSys) SyncSelectedHttpSysMapping();
+                    else DeleteSelectedOrphanMapping();
+                }
+                break;
+
+            case FindingActionKind.ConfigureCcs:
+            case FindingActionKind.FixCcsStoreFile:
+                _tabs.SelectedTab = _ccsTab;
+                if (!string.IsNullOrWhiteSpace(finding.BindingInformation))
+                {
+                    SelectRow(_ccsBindings, (CcsBindingResolution r) =>
+                        string.Equals(r.SiteName, finding.SiteName, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(r.BindingInformation, finding.BindingInformation, StringComparison.OrdinalIgnoreCase));
+                }
+                if (runRemediation && finding.ActionKind == FindingActionKind.ConfigureCcs)
+                    EnableOrConfigureCcs();
+                break;
+        }
+    }
+
+    private void JumpFromBindingToMapping()
+    {
+        if (SelectedBinding() is not { } b) return;
+        var key = SslMappingReconciler.ExpectedKey(b);
+        _tabs.SelectedTab = _mapTab;
+        SelectRow(_mappings, (SslMappingRow m) =>
+            string.Equals(m.Endpoint, key, StringComparison.OrdinalIgnoreCase) ||
+            m.IisBinding.Contains(b.SiteName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void JumpFromBindingToCcs()
+    {
+        if (SelectedBinding() is not { } b) return;
+        _tabs.SelectedTab = _ccsTab;
+        SelectRow(_ccsBindings, (CcsBindingResolution r) =>
+            string.Equals(r.SiteName, b.SiteName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(r.BindingInformation, b.BindingInformation, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void JumpFromBindingToRenewal()
+    {
+        if (SelectedBinding() is not { } b) return;
+        _tabs.SelectedTab = _renewalTab;
+        SelectRow(_renewal, (RenewalRow r) =>
+            string.Equals(r.SiteName, b.SiteName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(r.BindingInformation, b.BindingInformation, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void JumpFromMappingToBinding()
+    {
+        if (_mappings.CurrentRow?.DataBoundItem is not SslMappingRow map) return;
+        _tabs.SelectedTab = _bindTab;
+        SelectRow(_bindings, (BindingRecord b) =>
+            string.Equals(SslMappingReconciler.ExpectedKey(b), map.Endpoint, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void JumpFromRenewalToBinding()
+    {
+        if (_renewal.CurrentRow?.DataBoundItem is not RenewalRow ren) return;
+        _tabs.SelectedTab = _bindTab;
+        SelectRow(_bindings, (BindingRecord b) =>
+            string.Equals(b.SiteName, ren.SiteName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(b.BindingInformation, ren.BindingInformation, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void SelectRow<T>(DataGridView grid, Func<T, bool> predicate)
+    {
+        foreach (DataGridViewRow row in grid.Rows)
+        {
+            if (row.DataBoundItem is T item && predicate(item))
+            {
+                grid.ClearSelection();
+                row.Selected = true;
+                if (row.Cells.Count > 0)
+                    grid.CurrentCell = row.Cells[0];
+                grid.FirstDisplayedScrollingRowIndex = row.Index;
+                return;
+            }
+        }
+    }
+
+    private static string DescribeMappings(DiscoveryResult discovery)
+    {
+        var httpSys = discovery.Mappings;
+        if (!httpSys.Succeeded)
+            return $"HTTP.sys mapping discovery failed: {httpSys.Error}";
+
+        var text = $"What HTTP.sys serves: {httpSys.Mappings.Count} SSL mapping(s) read via {httpSys.Source}, reconciled against {discovery.Bindings.Count} IIS HTTPS binding(s).";
+        if (discovery.IisError.Length > 0) text += $" IIS bindings could not be read: {discovery.IisError}";
+        if (httpSys.Warnings.Count > 0)
+        {
+            text += " " + string.Join(" ", httpSys.Warnings.Take(3));
+            if (httpSys.Warnings.Count > 3) text += $" (+{httpSys.Warnings.Count - 3} more)";
+        }
+        return text;
+    }
+
+    private static string Summarize(DiscoveryResult discovery, IReadOnlyList<SslMappingRow> rows)
+    {
+        var text = $"Discovered {discovery.Bindings.Count} HTTPS bindings, {discovery.Certificates.Count} certificates, {discovery.Mappings.Mappings.Count} HTTP.sys mappings.";
+        text += discovery.Mappings.Succeeded
+            ? $" {rows.Count(SslMappingReconciler.IsIssue)} reconciliation issue(s)."
+            : " HTTP.sys mapping discovery failed.";
+
+        if (discovery.IisError.Length > 0) text += " IIS discovery failed.";
+        if (discovery.CertificateError.Length > 0) text += $" Certificate inventory failed: {discovery.CertificateError}";
+        if (discovery.HealthFindings.Count > 0) text += $" {discovery.HealthFindings.Count} topology finding(s).";
+
+        if (discovery.CcsRows.Count > 0)
+            text += $" CCS: {discovery.CcsRows.Count} binding(s), {discovery.CcsRows.Count(r => !r.Ok)} unresolved.";
+        else if (discovery.Ccs.Availability == CcsAvailability.Disabled)
+            text += " CCS is installed but disabled.";
+
+        if (discovery.DataWarnings.Count > 0)
+            text += $" {discovery.DataWarnings.Count} data warning(s); see Findings for details.";
+
+        return text;
+    }
+}

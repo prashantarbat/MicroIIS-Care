@@ -1,0 +1,49 @@
+# Build output
+bin/
+obj/
+publish/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Test and coverage output
+TestResults/
+*.trx
+*.coverage
+coverage*.xml
+coverage*.json
+
+# NuGet
+*.nupkg
+packages/
+.nuget/
+
+# IDE and editor files
+.vs/
+.vscode/
+.idea/
+*.DotSettings.user
+*.swp
+*~
+
+# OS files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# Local tool state
+.freebuff/
+
+# Local settings and secrets
+*.pfx
+*.p12
+*.key
+.env
+.env.*

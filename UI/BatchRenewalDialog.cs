@@ -1,0 +1,245 @@
+using System.ComponentModel;
+using System.Security;
+using MicronIISSSLManager.Models;
+using MicronIISSSLManager.Services;
+
+namespace MicronIISSSLManager.UI;
+
+/// <summary>
+/// Dry-run overview and sequential commit dialog for all bindings that have a usable renewal
+/// PFX in the handoff folder (optionally unlocked with a supplied PFX password).
+/// </summary>
+public sealed class BatchRenewalDialog : Form
+{
+    private sealed class BatchItem
+    {
+        public bool Selected { get; set; }
+        public string SiteName { get; init; } = "";
+        public string BindingInformation { get; init; } = "";
+        public string HostName { get; init; } = "";
+        public string Mode { get; init; } = "";
+        public string PlanStatus { get; set; } = "";
+        public string Outcome { get; set; } = "";
+        public RenewalRow Row { get; init; } = new();
+        public BindingRecord? Binding { get; init; }
+        public bool Ready { get; set; }
+    }
+
+    private readonly IReadOnlyList<RenewalRow> _rows;
+    private readonly IReadOnlyList<BindingRecord> _bindings;
+    private readonly CcsState _ccs;
+    private readonly string _handoffFolder;
+    private readonly RenewalRunService _runs;
+    private readonly RenewalHandoffService _handoff;
+    private readonly TlsProbeService _probe;
+    private readonly DataGridView _grid = new();
+    private readonly TextBox _password = new() { UseSystemPasswordChar = true, Width = 200 };
+    private readonly Button _rescan = new() { Text = "Re-scan handoff" };
+    private readonly Button _commit = new() { Text = "Renew selected…" };
+    private readonly Button _close = new() { Text = "Close" };
+    private readonly Label _summary = new();
+    private List<BatchItem> _items = new();
+    private bool _running;
+
+    public bool AnyCommitted { get; private set; }
+
+    public BatchRenewalDialog(
+        IReadOnlyList<RenewalRow> rows,
+        IReadOnlyList<BindingRecord> bindings,
+        CcsState ccs,
+        string handoffFolder,
+        RenewalRunService runs,
+        RenewalHandoffService handoff,
+        TlsProbeService probe)
+    {
+        _rows = rows;
+        _bindings = bindings;
+        _ccs = ccs;
+        _handoffFolder = handoffFolder;
+        _runs = runs;
+        _handoff = handoff;
+        _probe = probe;
+
+        Text = "Batch renewal from handoff folder";
+        GridHelper.ApplyAppIcon(this);
+        Width = 1080;
+        Height = 600;
+        MinimumSize = new Size(800, 420);
+        StartPosition = FormStartPosition.CenterParent;
+
+        _grid.Dock = DockStyle.Fill;
+        GridHelper.ConfigureAppearance(_grid);
+        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells;
+        _grid.AutoGenerateColumns = false;
+        _grid.Columns.AddRange(
+            new DataGridViewCheckBoxColumn { HeaderText = "Run", DataPropertyName = nameof(BatchItem.Selected), Width = 46 },
+            new DataGridViewTextBoxColumn { HeaderText = "Site", DataPropertyName = nameof(BatchItem.SiteName), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Binding", DataPropertyName = nameof(BatchItem.BindingInformation), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Host", DataPropertyName = nameof(BatchItem.HostName), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Mode", DataPropertyName = nameof(BatchItem.Mode), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Dry-run plan", DataPropertyName = nameof(BatchItem.PlanStatus), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Outcome", DataPropertyName = nameof(BatchItem.Outcome), ReadOnly = true });
+
+        var pwdBar = GridHelper.CreateActionFlowBar(
+            DockStyle.Top,
+            FlowDirection.LeftToRight,
+            new Label { Text = "Optional PFX password:", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
+            _password,
+            _rescan);
+
+        var bottom = GridHelper.CreateActionFlowBar(
+            DockStyle.Bottom,
+            FlowDirection.RightToLeft,
+            _close,
+            _commit);
+
+        _rescan.Click += (_, _) => ScanPlans();
+        _commit.Click += async (_, _) => await CommitSelectedAsync();
+        _close.Click += (_, _) => Close();
+
+        Controls.Add(_grid);
+        Controls.Add(pwdBar);
+        Controls.Add(GridHelper.CreateBanner(_summary));
+        Controls.Add(bottom);
+        CancelButton = _close;
+
+        ScanPlans();
+    }
+
+    private SecureString? CapturePassword()
+    {
+        if (_password.Text.Length == 0) return null;
+        var s = new SecureString();
+        foreach (var c in _password.Text) s.AppendChar(c);
+        s.MakeReadOnly();
+        return s;
+    }
+
+    private void ScanPlans()
+    {
+        if (_running) return;
+        using var pwd = CapturePassword();
+        var provider = new HandoffFolderProvider(_handoff, _handoffFolder, pwd);
+
+        var byKey = _bindings
+            .GroupBy(b => $"{b.SiteName}|{b.BindingInformation}", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        _items = _rows.Select(row =>
+        {
+            var plan = _runs.Preview(row, _ccs, provider, pwd);
+            byKey.TryGetValue($"{row.SiteName}|{row.BindingInformation}", out var binding);
+            return new BatchItem
+            {
+                Selected = plan.Ready,
+                SiteName = row.SiteName,
+                BindingInformation = row.BindingInformation,
+                HostName = row.HostName,
+                Mode = row.UsesCcs ? "CCS store file" : "LocalMachine",
+                PlanStatus = plan.Ready ? plan.Summary : $"Not ready: {plan.Error}",
+                Outcome = plan.Ready ? "Pending" : "Skipped",
+                Row = row,
+                Binding = binding,
+                Ready = plan.Ready
+            };
+        }).ToList();
+
+        _grid.DataSource = new BindingList<BatchItem>(_items);
+        var readyCount = _items.Count(i => i.Ready);
+        _summary.Text = $"Scanned {_items.Count} binding(s) against {_handoffFolder}: {readyCount} ready for renewal.";
+        _commit.Enabled = readyCount > 0;
+    }
+
+    private async Task CommitSelectedAsync()
+    {
+        if (_running) return;
+        var targets = _items.Where(i => i.Selected && i.Ready).ToList();
+        if (targets.Count == 0)
+        {
+            MessageBox.Show(this, "No ready bindings are checked.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (MessageBox.Show(
+                this,
+                $"Commit {targets.Count} renewal(s) sequentially?\n\nEach change records its own backup first and probes TLS afterwards.",
+                "Confirm batch renewal",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        _running = true;
+        _commit.Enabled = false;
+        _rescan.Enabled = false;
+        _close.Enabled = false;
+
+        using var pwd = CapturePassword();
+        var provider = new HandoffFolderProvider(_handoff, _handoffFolder, pwd);
+
+        try
+        {
+            foreach (var item in targets)
+            {
+                item.Outcome = "Running…";
+                _grid.Refresh();
+
+                string writtenThumb;
+                if (item.Row.UsesCcs)
+                {
+                    var res = await Task.Run(() => _runs.Commit(item.Row, _ccs, provider, pwd));
+                    if (!res.Ok)
+                    {
+                        item.Outcome = $"Failed: {res.Result.Error}";
+                        _grid.Refresh();
+                        continue;
+                    }
+                    writtenThumb = res.Thumbprint;
+                    AnyCommitted = true;
+                }
+                else
+                {
+                    if (item.Binding is null)
+                    {
+                        item.Outcome = "Failed: IIS binding not found";
+                        _grid.Refresh();
+                        continue;
+                    }
+                    var res = await Task.Run(() => _runs.CommitLocal(item.Row, _ccs, provider, item.Binding, pwd));
+                    if (!res.Ok)
+                    {
+                        item.Outcome = $"Failed: {res.Error}";
+                        _grid.Refresh();
+                        continue;
+                    }
+                    writtenThumb = res.Thumbprint;
+                    AnyCommitted = true;
+                }
+
+                if (item.Binding is not null && writtenThumb.Length > 0)
+                {
+                    var probe = await _probe.ProbeAsync(item.Binding);
+                    item.Outcome = probe.Succeeded && IisService.Normalize(probe.ServedThumbprint) == IisService.Normalize(writtenThumb)
+                        ? $"Done + TLS verified ({probe.ServedThumbprint[..Math.Min(12, probe.ServedThumbprint.Length)]}…)"
+                        : $"Done ({RenewalRunService.DescribeServed(writtenThumb, probe)})";
+                }
+                else
+                {
+                    item.Outcome = "Done";
+                }
+
+                _grid.Refresh();
+            }
+
+            _summary.Text = $"Batch complete: {targets.Count(t => t.Outcome.StartsWith("Done", StringComparison.Ordinal))} of {targets.Count} committed.";
+        }
+        finally
+        {
+            _running = false;
+            _rescan.Enabled = true;
+            _close.Enabled = true;
+            _commit.Enabled = true;
+        }
+    }
+}
