@@ -1,0 +1,66 @@
+name: IIS lab writes
+
+# These tests change a real IIS and the machine SCHANNEL policy. Run them only on a disposable
+# self-hosted Windows runner with the labels self-hosted, windows and iis-lab.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/iis-lab.yml'
+      - 'Lab/**'
+      - 'Services/IisService.cs'
+      - 'Services/HttpsPolicyService.cs'
+      - 'Services/TlsHardeningService.cs'
+      - 'Tests/Lab/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iis-lab
+  cancel-in-progress: false
+
+jobs:
+  iis-lab:
+    runs-on: [self-hosted, windows, iis-lab]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Prepare IIS and URL Rewrite
+        shell: powershell
+        run: ./Lab/Setup-IisLab.ps1
+
+      - name: Build application
+        run: dotnet build .\MicronIISSSLManager.csproj --configuration Release
+
+      - name: Run IIS write tests
+        shell: powershell
+        env:
+          MICRON_IIS_LAB: '1'
+          # Set only on a disposable runner: the SCHANNEL test writes machine-wide values and
+          # restores the previous values afterwards.
+          MICRON_IIS_LAB_ALLOW_SCHANNEL: '1'
+        run: >
+          dotnet test .\Tests\Lab\MicronIISSSLManager.LabTests.csproj
+          --configuration Release
+          --logger "trx;LogFileName=iis-lab.trx"
+          --results-directory artifacts
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iis-lab-results
+          path: artifacts
+          if-no-files-found: ignore
+
+      - name: Remove lab sites and folders
+        if: always()
+        shell: powershell
+        run: ./Lab/Reset-IisLab.ps1

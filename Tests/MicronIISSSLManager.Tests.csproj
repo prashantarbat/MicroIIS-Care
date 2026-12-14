@@ -16,6 +16,9 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="Lab\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\MicronIISSSLManager.csproj" />
   </ItemGroup>
 </Project>

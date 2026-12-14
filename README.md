@@ -89,6 +89,19 @@ GitHub Actions runs the same build and test checks on Windows for pushes and pul
 
 .NET analyzers are on and warnings are errors, except two style rules (`CA1822`, `CA1859`) that do not fit the instance-service shape. The test project includes a smoke test that builds the real window and the Findings dialog on an STA thread, off screen, and checks that every tab has controls; it does not need IIS and never shows the window.
 
+### IIS test lab
+
+`Tests/Lab` holds the write tests that need a real IIS. They are skipped unless `MICRON_IIS_LAB=1`, so the normal test run stays self-contained. The **IIS lab writes** workflow runs them on a self-hosted runner, then removes its sites and folders even when a test fails.
+
+The runner needs:
+- Windows Server (or Windows 11) with the IIS Web Server role, static content, default document, management console, and the URL Rewrite module.
+- A runner account that is a local administrator and can start W3SVC and write under the site root.
+- The .NET 10 SDK.
+- The labels `self-hosted`, `windows` and `iis-lab`.
+- A disposable VM for the SCHANNEL test. `MICRON_IIS_LAB_ALLOW_SCHANNEL=1` lets that test change machine-wide SCHANNEL values; it restores the previous values in a `finally` block.
+
+`Lab/Setup-IisLab.ps1` installs the features and URL Rewrite, and `Lab/Reset-IisLab.ps1` removes leftover `MicronLab-*` sites, pools and temp folders. Run the reset script by hand after a cancelled or crashed run.
+
 ## Run
 - Start normally for read-only discovery. The **Overview** page summarizes binding health, findings, upcoming renewals, and installed certificates, with shortcuts to common tasks and the System Readiness Check. Its priority queue shows only Critical and Warning findings; Info-only items stay in the Findings dialog. The detailed tabs remain available for IIS Bindings, Certificates, What Windows Serves (HTTP.sys), Central Store, Renewals, Backups & Restore, Multi-Server, and HTTP Coverage work.
 - Before the first IIS scan, MICRON checks for the IIS Web Server installation. If IIS is not detected, it warns that binding workflows are unavailable and skips the IIS scan; install IIS and its management components, then select **Refresh IIS**. If the installation evidence is incomplete, MICRON warns and attempts discovery rather than assuming IIS is absent.
