@@ -142,6 +142,13 @@ public sealed partial class MainForm
             _status.Text = "Rollback: " + string.Join("; ", report.Steps.Select(s => $"{s.Target} {s.Status}")) +
                            ". Verify with Refresh IIS and Verify TLS (SNI).";
 
+            ChangeJournalService.Record(
+                "Binding rollback",
+                $"{backup.SiteName} ({backup.BindingInformation})",
+                report.Summary,
+                string.Join("; ", report.Steps.Select(s => $"{s.Target} {s.Status}")),
+                report.Succeeded);
+
             RefreshData();
         }
         catch (Exception ex)
@@ -218,7 +225,9 @@ public sealed partial class MainForm
             await RunCcsTransitionAsync(
                 "CCS snapshot restored",
                 snapName,
-                () => _ccsAdmin.RestoreSnapshot(snapshot, _ccsLatest.Enabled, sharePwd, keyPwd));
+                () => _ccsAdmin.RestoreSnapshot(snapshot, _ccsLatest.Enabled, sharePwd, keyPwd),
+                "CCS settings restore",
+                snapshot.RecordName);
         }
         finally
         {
@@ -258,7 +267,8 @@ public sealed partial class MainForm
             "The store file was not changed:",
             "Restore failed",
             "Store file restored",
-            ["Run Verify TLS (SNI) to confirm what clients are served."]);
+            ["Run Verify TLS (SNI) to confirm what clients are served."],
+            journal: new JournalRequest("CCS store file restore", record.FileName));
     }
 
     private void SaveFarmServers()

@@ -210,6 +210,7 @@ public sealed partial class MainForm : Form
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Import PFX…", Keys.Control | Keys.I, (_, _) => ImportPfx()));
         fileMenu.DropDownItems.Add(MakeMenuItem("&Export Compliance Report…", Keys.Control | Keys.E, (_, _) => ExportReport()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("Export Change &Journal…", Keys.None, (_, _) => ExportChangeJournal()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Settings…", Keys.None, (_, _) => OpenSettings()));
         var relaunchItem = MakeMenuItem("Relaunch as &Administrator", Keys.None, (_, _) => RelaunchAsAdministrator());
@@ -544,7 +545,8 @@ public sealed partial class MainForm : Form
         string failureTitle,
         string doneTitle,
         string[] notes,
-        Func<Task<string[]>>? verify = null)
+        Func<Task<string[]>>? verify = null,
+        JournalRequest? journal = null)
     {
         _ccsBusy = true;
         _ccs.Invalidate();
@@ -561,6 +563,8 @@ public sealed partial class MainForm : Form
                 var text = failurePrefix.Length == 0 ? result.Error : failurePrefix + Environment.NewLine + result.Error;
                 MessageBox.Show(this, text, failureTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 _status.Text = failureTitle + ".";
+                if (journal is not null)
+                    ChangeJournalService.Record(journal.Action, journal.Target, text, "Not applied.", false);
                 return;
             }
 
@@ -580,6 +584,14 @@ public sealed partial class MainForm : Form
                 catch (Exception ex) { lines = [.. notes, $"TLS verification could not run: {ex.Message}"]; }
             }
 
+            if (journal is not null)
+            {
+                var verification = verify is null
+                    ? "Applied. The inventory was re-read; live TLS was not probed."
+                    : string.Join(" ", lines);
+                ChangeJournalService.Record(journal.Action, journal.Target, result.Detail, verification, true);
+            }
+
             _status.Text = result.Detail;
             var msgLines = new List<string> { result.Detail };
             if (result.BackupRecord is { Length: > 0 } record)
@@ -593,6 +605,8 @@ public sealed partial class MainForm : Form
             if (IsDisposed) return;
             MessageBox.Show(this, ex.Message, failureTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
             _status.Text = failureTitle + ".";
+            if (journal is not null)
+                ChangeJournalService.Record(journal.Action, journal.Target, ex.Message, "Not applied.", false);
         }
         finally
         {
@@ -648,6 +662,29 @@ public sealed partial class MainForm : Form
             _readinessBusy = false;
             if (!IsDisposed) UpdateActionButtons();
         }
+    }
+
+    private sealed record JournalRequest(string Action, string Target);
+
+    private void ExportChangeJournal()
+    {
+        using var dlg = new SaveFileDialog
+        {
+            Title = "Export change journal",
+            Filter = "CSV Journal (*.csv)|*.csv|JSON Journal (*.json)|*.json",
+            FileName = $"IIS-SSL-Change-Journal-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}"
+        };
+
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var (ok, count, error) = ChangeJournalService.Export(dlg.FileName);
+        if (!ok)
+        {
+            MessageBox.Show(this, error, "Journal export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        Notify($"Exported {count} journal entr{(count == 1 ? "y" : "ies")} to:\n{dlg.FileName}", "Journal exported");
     }
 
     private void ExportReport()

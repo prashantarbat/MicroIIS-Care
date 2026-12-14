@@ -1,0 +1,121 @@
+using System.Text.Json;
+using MicronIISSSLManager.Models;
+using MicronIISSSLManager.Services;
+using Xunit;
+
+namespace MicronIISSSLManager.Tests;
+
+public sealed class ChangeJournalServiceTests
+{
+    private static string UseTempJournal(out string original)
+    {
+        original = ChangeJournalService.FilePath;
+        var folder = Path.Combine(Path.GetTempPath(), $"micron-journal-{Guid.NewGuid():N}");
+        ChangeJournalService.FilePath = Path.Combine(folder, "changes.jsonl");
+        return folder;
+    }
+
+    [Fact]
+    public void RecordedEntryKeepsTimeTargetAndVerification()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            var ok = ChangeJournalService.Record(
+                "Certificate assignment",
+                "Shop (*:443:shop.example.com)",
+                "Assigned ABCD to Shop.",
+                "Applied. TLS probe verified ABCD.",
+                true);
+
+            Assert.True(ok);
+            var entry = Assert.Single(ChangeJournalService.Read());
+            Assert.Equal("Certificate assignment", entry.Action);
+            Assert.Equal("Shop (*:443:shop.example.com)", entry.Target);
+            Assert.Equal("Applied. TLS probe verified ABCD.", entry.Verification);
+            Assert.Equal("Succeeded", entry.Result);
+            Assert.NotEqual(default, entry.Time);
+            Assert.Equal(Environment.MachineName, entry.Machine);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FailedChangeIsRecordedAsFailed()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            ChangeJournalService.Record("Binding rollback", "Shop (*:443:shop.example.com)", "IIS write failed.", "Not applied.", false);
+
+            var entry = Assert.Single(ChangeJournalService.Read());
+            Assert.Equal("Failed", entry.Result);
+            Assert.Equal("Not applied.", entry.Verification);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void CsvExportEscapesCommasAndQuotes()
+    {
+        var entries = new List<JournalEntry>
+        {
+            new()
+            {
+                Time = new DateTime(2026, 12, 14, 9, 30, 0),
+                Action = "Certificate assignment",
+                Target = "Shop, portal",
+                Detail = "Assigned \"ABCD\" to Shop.",
+                Verification = "TLS probe verified.",
+                Result = "Succeeded",
+                User = "ops",
+                Machine = "WEB01"
+            }
+        };
+
+        var csv = ChangeJournalService.ToCsv(entries);
+        var lines = csv.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.StartsWith("Time,Action,Target,Detail,Verification,Result,User,Machine", lines[0]);
+        Assert.Contains("\"Shop, portal\"", lines[1]);
+        Assert.Contains("\"Assigned \"\"ABCD\"\" to Shop.\"", lines[1]);
+        Assert.StartsWith("2026-12-14 09:30:00", lines[1]);
+    }
+
+    [Fact]
+    public void ExportWritesJsonArrayAndCsvFile()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            ChangeJournalService.Record("CCS enable", "D:\\CCS", "CCS enabled.", "State re-read: enabled.", true);
+            var jsonPath = Path.Combine(folder, "journal.json");
+            var csvPath = Path.Combine(folder, "journal.csv");
+
+            var json = ChangeJournalService.Export(jsonPath);
+            var csv = ChangeJournalService.Export(csvPath);
+
+            Assert.True(json.Ok);
+            Assert.Equal(1, json.Count);
+            using var document = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            Assert.Equal(1, document.RootElement.GetArrayLength());
+            Assert.Equal("CCS enable", document.RootElement[0].GetProperty("Action").GetString());
+
+            Assert.True(csv.Ok);
+            Assert.Contains("CCS enable", File.ReadAllText(csvPath));
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+}

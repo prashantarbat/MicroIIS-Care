@@ -201,7 +201,8 @@ public sealed partial class MainForm
                 "The store file was not changed:",
                 "Store file write failed",
                 "Store file written",
-                ["Backups & Rollback can put this one file back.", "Run Verify TLS (SNI) to confirm what clients are now served."]);
+                ["Backups & Rollback can put this one file back.", "Run Verify TLS (SNI) to confirm what clients are now served."],
+                journal: new JournalRequest("CCS store file import", preview.FileName));
         }
         finally
         {
@@ -251,7 +252,8 @@ public sealed partial class MainForm
             "The store file was not changed:",
             "Store file rename failed",
             "Store file renamed",
-            ["Backups & Rollback undoes this by restoring the old name and removing the new one.", "Run Verify TLS (SNI) to confirm what clients are served."]);
+                            ["Backups & Rollback undoes this by restoring the old name and removing the new one.", "Run Verify TLS (SNI) to confirm what clients are served."],
+                journal: new JournalRequest("CCS store file rename", $"{preview.FileName} -> {preview.NewName}"));
     }
 
     private async void RemoveCcsOrphanFile()
@@ -284,7 +286,8 @@ public sealed partial class MainForm
             "The store file was not changed:",
             "Store file removal failed",
             "Store file removed",
-            ["Backups & Rollback copies the file back."]);
+                            ["Backups & Rollback copies the file back."],
+                journal: new JournalRequest("CCS store file removal", preview.FileName));
     }
 
     private void PlanRenewal()
@@ -441,7 +444,8 @@ public sealed partial class MainForm
                             row.UsesCcs ? "the file just written" : "the certificate just assigned",
                             row.UsesCcs ? "the write failed" : "the renewal failed")
                     ];
-                });
+                },
+                journal: new JournalRequest("Renewal commit", $"{row.SiteName} ({row.BindingInformation})"));
 
             if (!IsDisposed && targetBinding is not null && postProbe is { Succeeded: true } &&
                 writtenThumb.Length > 0 &&
@@ -503,7 +507,7 @@ public sealed partial class MainForm
                 return;
 
             _backup.CreateCcsSnapshot(state, "before clearing CCS settings", clearSnapName);
-            await RunCcsTransitionAsync("CCS settings cleared", clearSnapName, _ccsAdmin.Clear);
+            await RunCcsTransitionAsync("CCS settings cleared", clearSnapName, _ccsAdmin.Clear, "CCS clear", state.StorePath);
             return;
         }
 
@@ -548,7 +552,9 @@ public sealed partial class MainForm
             await RunCcsTransitionAsync(
                 alreadyEnabled ? "CCS settings applied" : "CCS enabled",
                 snapshot.RecordName,
-                () => _ccsAdmin.EnableOrConfigure(alreadyEnabled, dialog.StorePath, dialog.ShareIdentity, sharePassword, keyPassword));
+                () => _ccsAdmin.EnableOrConfigure(alreadyEnabled, dialog.StorePath, dialog.ShareIdentity, sharePassword, keyPassword),
+                alreadyEnabled ? "CCS reconfigure" : "CCS enable",
+                dialog.StorePath);
         }
         finally
         {
@@ -585,10 +591,15 @@ public sealed partial class MainForm
             return;
         }
 
-        await RunCcsTransitionAsync("CCS disabled", snapshot.RecordName, _ccsAdmin.Disable);
+        await RunCcsTransitionAsync("CCS disabled", snapshot.RecordName, _ccsAdmin.Disable, "CCS disable", _ccsLatest.StorePath);
     }
 
-    private async Task RunCcsTransitionAsync(string successTitle, string snapshotRecord, Func<CcsAdminResult> action)
+    private async Task RunCcsTransitionAsync(
+        string successTitle,
+        string snapshotRecord,
+        Func<CcsAdminResult> action,
+        string journalAction,
+        string journalTarget)
     {
         _ccsBusy = true;
         _ccs.Invalidate();
@@ -622,8 +633,12 @@ public sealed partial class MainForm
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
                 _status.Text = "CCS change failed.";
+                ChangeJournalService.Record(journalAction, journalTarget, result.Error, "Not applied.", false);
                 return;
             }
+
+            ChangeJournalService.Record(journalAction, journalTarget, successTitle,
+                refreshed ? _ccsLatest.Detail : "Applied. The CCS state was not re-read.", true);
 
             Notify(
                 successTitle + "." + Environment.NewLine + Environment.NewLine +
@@ -637,6 +652,7 @@ public sealed partial class MainForm
             if (IsDisposed) return;
             MessageBox.Show(this, ex.Message + $"\n\nConfiguration saved before the change: {snapshotRecord}", "CCS change failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
             _status.Text = "CCS change failed.";
+            ChangeJournalService.Record(journalAction, journalTarget, ex.Message, "Not applied.", false);
         }
         finally
         {

@@ -327,7 +327,8 @@ public sealed partial class MainForm
             [
                 "To undo this change, use Backups & Restore.",
                 "Run Verify Selected or Verify TLS (SNI) to confirm what clients are served."
-            ]);
+            ],
+            journal: new JournalRequest("Certificate assignment", $"{binding.SiteName} ({binding.BindingInformation})"));
     }
 
     private async void ConvertSelectedSslMode()
