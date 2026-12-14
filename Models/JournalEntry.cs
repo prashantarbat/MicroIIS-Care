@@ -53,4 +53,11 @@ public sealed class JournalEntry
     /// <summary>SHA-256 of this entry and <see cref="PrevHash"/>.</summary>
     [Browsable(false)]
     public string Hash { get; set; } = "";
+
+    /// <summary>True for an entry written before the hash chain existed.</summary>
+    [Browsable(false)]
+    public bool IsLegacy => Hash.Length == 0;
+
+    [DisplayName("Chain")]
+    public string ChainText => IsLegacy ? "Legacy (no hash)" : "Hashed";
 }

@@ -114,6 +114,89 @@ public sealed class ChangeJournalServiceTests
     }
 
     [Fact]
+    public void LegacyEntryWithoutAHashDoesNotBreakTheChain()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var legacy = new JournalEntry
+            {
+                Time = new DateTime(2026, 12, 1, 9, 0, 0),
+                Action = "Certificate assignment",
+                Target = "Shop",
+                Result = "Succeeded",
+                User = "ops",
+                Machine = "WEB01"
+            };
+            File.WriteAllText(ChangeJournalService.FilePath, JsonSerializer.Serialize(legacy) + Environment.NewLine);
+
+            ChangeJournalService.Record("CCS enable", "D:\\CCS", "CCS enabled.", "State re-read: enabled.", true);
+
+            var entries = ChangeJournalService.Read();
+            var (ok, index, message) = ChangeJournalService.Verify();
+
+            Assert.True(ok, message);
+            Assert.Equal(-1, index);
+            Assert.Equal("Legacy (no hash)", entries[0].ChainText);
+            Assert.Equal("Hashed", entries[1].ChainText);
+            Assert.Equal("", entries[1].PrevHash);
+            Assert.Contains("1 legacy entry has no hash", message);
+            Assert.Contains("chain of 1 entry is intact", message);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void HashlessEntryAfterAHashedOneFails()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            ChangeJournalService.Record("CCS enable", "D:\\CCS", "CCS enabled.", "State re-read: enabled.", true);
+            var legacy = new JournalEntry { Time = new DateTime(2026, 12, 2, 9, 0, 0), Action = "Inserted line" };
+            File.AppendAllText(ChangeJournalService.FilePath, JsonSerializer.Serialize(legacy) + Environment.NewLine);
+
+            var (ok, index, message) = ChangeJournalService.Verify();
+
+            Assert.False(ok);
+            Assert.Equal(1, index);
+            Assert.Contains("has no hash but follows", message);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void JournalWithOnlyLegacyEntriesHasNoChainYet()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var legacy = new JournalEntry { Time = new DateTime(2026, 12, 1, 9, 0, 0), Action = "Old change" };
+            File.WriteAllText(ChangeJournalService.FilePath, JsonSerializer.Serialize(legacy) + Environment.NewLine);
+
+            var (ok, _, message) = ChangeJournalService.Verify();
+
+            Assert.True(ok);
+            Assert.Contains("no chain to check yet", message);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void EntriesFormAVerifiedHashChain()
     {
         var folder = UseTempJournal(out var original);

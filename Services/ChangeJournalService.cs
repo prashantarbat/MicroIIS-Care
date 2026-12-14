@@ -30,7 +30,8 @@ public static class ChangeJournalService
             lock (Gate)
             {
                 var previous = ReadUnlocked();
-                var prevHash = previous.Count > 0 ? previous[^1].Hash : "";
+                // Legacy entries have no hash, so the chain starts at the first hashed entry.
+                var prevHash = previous.LastOrDefault(e => e.Hash.Length > 0)?.Hash ?? "";
                 var entry = new JournalEntry
                 {
                     Time = DateTime.UtcNow,
@@ -99,20 +100,53 @@ public static class ChangeJournalService
     {
         var entries = Read();
         var prevHash = "";
+        var hashed = 0;
+        var legacy = 0;
+        var chainStarted = false;
 
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            if (!string.Equals(entry.PrevHash, prevHash, StringComparison.Ordinal))
+
+            // Entries from before the chain existed carry no hash. They are counted, not checked,
+            // and they must come first: a hashless entry after a hashed one means a line was added.
+            if (entry.IsLegacy)
+            {
+                if (chainStarted)
+                    return (false, i, $"Entry {i + 1} has no hash but follows a hashed entry.");
+
+                legacy++;
+                continue;
+            }
+
+            if (!chainStarted)
+            {
+                if (entry.PrevHash.Length != 0)
+                    return (false, i, $"Entry {i + 1} starts the chain but points at an entry that has no hash.");
+
+                chainStarted = true;
+            }
+            else if (!string.Equals(entry.PrevHash, prevHash, StringComparison.Ordinal))
+            {
                 return (false, i, $"Entry {i + 1} does not follow the previous entry.");
+            }
 
             if (!string.Equals(entry.Hash, ComputeHash(entry), StringComparison.OrdinalIgnoreCase))
                 return (false, i, $"Entry {i + 1} was changed after it was written.");
 
             prevHash = entry.Hash;
+            hashed++;
         }
 
-        return (true, -1, $"All {entries.Count} journal entr{(entries.Count == 1 ? "y is" : "ies are")} intact.");
+        if (hashed == 0)
+            return (true, -1, legacy == 0
+                ? "The journal is empty."
+                : $"{legacy} legacy entr{(legacy == 1 ? "y has" : "ies have")} no hash; there is no chain to check yet.");
+
+        var note = legacy > 0
+            ? $" {legacy} legacy entr{(legacy == 1 ? "y has" : "ies have")} no hash and {(legacy == 1 ? "was" : "were")} not checked."
+            : "";
+        return (true, -1, $"The chain of {hashed} entr{(hashed == 1 ? "y is" : "ies is")} intact.{note}");
     }
 
     /// <summary>
