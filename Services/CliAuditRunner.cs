@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using MicronIISSSLManager.Models;
@@ -37,6 +38,7 @@ public static class CliAuditRunner
         var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
         var exportPath = GetFlagValue(args, "--export");
         var farmArg = GetFlagValue(args, "--farm");
+        var webhook = GetFlagValue(args, "--webhook");
         var windowOverride = int.TryParse(GetFlagValue(args, "--window"), out var parsedWin) ? parsedWin : (int?)null;
 
         var settingsLoad = new AppSettingsService().Load();
@@ -258,10 +260,43 @@ public static class CliAuditRunner
                 Console.WriteLine($"  [{f.Severity}] {f.Category}: {f.Message}");
         }
 
+        if (!string.IsNullOrWhiteSpace(webhook))
+        {
+            var sent = PostWebhookAsync(webhook, new
+            {
+                MachineName = Environment.MachineName,
+                GeneratedUtc = DateTime.UtcNow,
+                Critical = criticalCount,
+                Warnings = warnCount,
+                RenewalsDue = dueRenewals,
+                Findings = detailedFindings.Select(f => new { f.Severity, f.Category, f.Target, f.Message })
+            }).GetAwaiter().GetResult();
+
+            Console.WriteLine(sent
+                ? $"Notification posted to {webhook}"
+                : $"WARNING: the notification to {webhook} was not accepted.");
+        }
+
         if (criticalCount > 0 || (failOnWarn && (warnCount > 0 || dueRenewals > 0)))
             return 2;
 
         return 0;
+    }
+
+    /// <summary>Posts the audit summary as JSON. Returns false when the endpoint did not accept it.</summary>
+    public static async Task<bool> PostWebhookAsync(string url, object payload)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var content = new StringContent(JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(url, content);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string? GetFlagValue(string[] args, string flag)
@@ -287,6 +322,7 @@ public static class CliAuditRunner
               --tls             Probe live TLS (SNI) certificate on every HTTPS binding.
               --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
               --farm <servers>  Audit comma-separated servers via WinRM and flag drift.
+              --webhook <url>   POST the audit summary as JSON to this URL.
               --export <path>   Write JSON (.json), CSV (.csv), or HTML (.html) report.
               --window <days>   Override renewal warning window (1-365 days).
               --fail-on-warn    Return exit code 2 on Warnings or due renewals too.

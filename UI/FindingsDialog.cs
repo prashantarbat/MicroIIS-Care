@@ -64,6 +64,13 @@ public sealed class FindingsDialog : Form
         {
             if (e.RowIndex >= 0) TriggerSelected(runRemediation: true);
         };
+        _grid.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            TriggerSelected(runRemediation: _fixButton.Visible);
+        };
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         var copy = new Button { Text = "Copy all" };

@@ -5,6 +5,7 @@ using Xunit;
 
 namespace MicronIISSSLManager.Tests;
 
+[Collection("Journal")]
 public sealed class ChangeJournalServiceTests
 {
     private static string UseTempJournal(out string original)
@@ -55,6 +56,54 @@ public sealed class ChangeJournalServiceTests
             var entry = Assert.Single(ChangeJournalService.Read());
             Assert.Equal("Failed", entry.Result);
             Assert.Equal("Not applied.", entry.Verification);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EntriesFormAVerifiedHashChain()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            ChangeJournalService.Record("CCS enable", "D:\\CCS", "CCS enabled.", "State re-read: enabled.", true);
+            ChangeJournalService.Record("Certificate assignment", "Shop", "Assigned ABCD.", "TLS verified.", true);
+
+            var entries = ChangeJournalService.Read();
+            var (ok, index, message) = ChangeJournalService.Verify();
+
+            Assert.True(ok, message);
+            Assert.Equal(-1, index);
+            Assert.NotEmpty(entries[0].Hash);
+            Assert.Equal(entries[0].Hash, entries[1].PrevHash);
+            Assert.NotEmpty(entries[1].Hash);
+        }
+        finally
+        {
+            ChangeJournalService.FilePath = original;
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EditedLineBreaksTheChain()
+    {
+        var folder = UseTempJournal(out var original);
+        try
+        {
+            ChangeJournalService.Record("Certificate assignment", "Shop", "Assigned ABCD.", "TLS verified.", true);
+            var path = ChangeJournalService.FilePath;
+            File.WriteAllText(path, File.ReadAllText(path).Replace("Certificate assignment", "Certificate removal"));
+
+            var (ok, index, message) = ChangeJournalService.Verify();
+
+            Assert.False(ok);
+            Assert.Equal(0, index);
+            Assert.Contains("changed", message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

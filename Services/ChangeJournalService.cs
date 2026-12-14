@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using MicronIISSSLManager.Models;
@@ -24,22 +25,26 @@ public static class ChangeJournalService
 
     public static bool Record(string action, string target, string detail, string verification, bool succeeded)
     {
-        var entry = new JournalEntry
-        {
-            Time = DateTime.UtcNow,
-            Action = action,
-            Target = target,
-            Detail = detail,
-            Verification = verification,
-            Result = succeeded ? "Succeeded" : "Failed",
-            User = Environment.UserName,
-            Machine = Environment.MachineName
-        };
-
         try
         {
             lock (Gate)
             {
+                var previous = ReadUnlocked();
+                var prevHash = previous.Count > 0 ? previous[^1].Hash : "";
+                var entry = new JournalEntry
+                {
+                    Time = DateTime.UtcNow,
+                    Action = action,
+                    Target = target,
+                    Detail = detail,
+                    Verification = verification,
+                    Result = succeeded ? "Succeeded" : "Failed",
+                    User = Environment.UserName,
+                    Machine = Environment.MachineName,
+                    PrevHash = prevHash
+                };
+                entry.Hash = ComputeHash(entry);
+
                 var folder = Path.GetDirectoryName(FilePath);
                 if (!string.IsNullOrWhiteSpace(folder))
                     Directory.CreateDirectory(folder);
@@ -58,28 +63,65 @@ public static class ChangeJournalService
     public static IReadOnlyList<JournalEntry> Read()
     {
         lock (Gate)
+            return ReadUnlocked();
+    }
+
+    private static List<JournalEntry> ReadUnlocked()
+    {
+        if (!File.Exists(FilePath))
+            return new List<JournalEntry>();
+
+        var entries = new List<JournalEntry>();
+        foreach (var line in File.ReadLines(FilePath))
         {
-            if (!File.Exists(FilePath))
-                return Array.Empty<JournalEntry>();
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
 
-            var entries = new List<JournalEntry>();
-            foreach (var line in File.ReadLines(FilePath))
+            try
             {
-                if (string.IsNullOrWhiteSpace(line))
-                    continue;
-
-                try
-                {
-                    if (JsonSerializer.Deserialize<JournalEntry>(line) is { } entry)
-                        entries.Add(entry);
-                }
-                catch (JsonException)
-                {
-                    // Skip a damaged line rather than losing the rest of the audit trail.
-                }
+                if (JsonSerializer.Deserialize<JournalEntry>(line) is { } entry)
+                    entries.Add(entry);
             }
-            return entries;
+            catch (JsonException)
+            {
+                // Skip a damaged line rather than losing the rest of the audit trail.
+            }
         }
+        return entries;
+    }
+
+    /// <summary>
+    /// Recomputes every hash in file order. A changed line, a removed line or a reordered pair
+    /// breaks the chain at that point.
+    /// </summary>
+    public static (bool Ok, int Index, string Message) Verify()
+    {
+        var entries = Read();
+        var prevHash = "";
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (!string.Equals(entry.PrevHash, prevHash, StringComparison.Ordinal))
+                return (false, i, $"Entry {i + 1} does not follow the previous entry.");
+
+            if (!string.Equals(entry.Hash, ComputeHash(entry), StringComparison.OrdinalIgnoreCase))
+                return (false, i, $"Entry {i + 1} was changed after it was written.");
+
+            prevHash = entry.Hash;
+        }
+
+        return (true, -1, $"All {entries.Count} journal entr{(entries.Count == 1 ? "y is" : "ies are")} intact.");
+    }
+
+    public static string ComputeHash(JournalEntry entry)
+    {
+        var text = string.Join("|", new[]
+        {
+            entry.PrevHash, entry.Time.ToString("O"), entry.Action, entry.Target, entry.Detail,
+            entry.Verification, entry.Result, entry.User, entry.Machine
+        });
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
     /// <summary>Writes the journal to a CSV or JSON file chosen by the file extension.</summary>
@@ -104,12 +146,13 @@ public static class ChangeJournalService
     public static string ToCsv(IReadOnlyList<JournalEntry> entries)
     {
         var text = new StringBuilder();
-        text.AppendLine("Time,Action,Target,Detail,Verification,Result,User,Machine");
+        text.AppendLine("Time,Action,Target,Detail,Verification,Result,User,Machine,PrevHash,Hash");
         foreach (var entry in entries)
             text.AppendLine(string.Join(",", new[]
             {
                 entry.TimeText, entry.Action, entry.Target, entry.Detail,
-                entry.Verification, entry.Result, entry.User, entry.Machine
+                entry.Verification, entry.Result, entry.User, entry.Machine,
+                entry.PrevHash, entry.Hash
             }.Select(Escape)));
         return text.ToString();
     }

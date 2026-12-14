@@ -210,6 +210,7 @@ public sealed partial class MainForm : Form
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Import PFX…", Keys.Control | Keys.I, (_, _) => ImportPfx()));
         fileMenu.DropDownItems.Add(MakeMenuItem("&Export Compliance Report…", Keys.Control | Keys.E, (_, _) => ExportReport()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("View Change Journal…", Keys.None, (_, _) => ShowChangeJournal()));
         fileMenu.DropDownItems.Add(MakeMenuItem("Export Change &Journal…", Keys.None, (_, _) => ExportChangeJournal()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Settings…", Keys.None, (_, _) => OpenSettings()));
@@ -665,6 +666,12 @@ public sealed partial class MainForm : Form
     }
 
     private sealed record JournalRequest(string Action, string Target);
+
+    private void ShowChangeJournal()
+    {
+        using var dlg = new JournalDialog();
+        dlg.ShowDialog(this);
+    }
 
     private void ExportChangeJournal()
     {
