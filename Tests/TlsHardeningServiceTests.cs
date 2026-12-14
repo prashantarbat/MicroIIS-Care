@@ -17,8 +17,11 @@ public sealed class TlsHardeningServiceTests
         Assert.Contains(changes, c => c.Label == "TLS 1.1 (client) enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "TLS 1.2 (server) enabled" && Equals(c.TargetValue, 1));
         Assert.Contains(changes, c => c.Label == "TLS 1.3 (client) enabled" && Equals(c.TargetValue, 1));
+        Assert.Contains(changes, c => c.Label == "Cipher Triple DES 168 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Cipher 3DES 168/168 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Cipher RC4 128/128 enabled" && Equals(c.TargetValue, 0));
+        Assert.Contains(changes, c => c.Label == "Cipher RC2 128/128 enabled" && Equals(c.TargetValue, 0));
+        Assert.Contains(changes, c => c.Label == "Cipher RC2 40/128 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Hash MD5 enabled" && Equals(c.TargetValue, 0));
 
         var order = Assert.Single(changes, c => c.Name == "Functions");

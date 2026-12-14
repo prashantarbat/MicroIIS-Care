@@ -85,7 +85,14 @@ public static class TlsHardeningService
             }
         }
 
-        foreach (var cipher in new[] { "RC4 128/128", "RC4 64/128", "RC4 56/128", "RC4 40/128", "3DES 168/168", "DES 56/56", "NULL" })
+        // "Triple DES 168" is the key name current Windows uses; "3DES 168/168" stays for older
+        // builds. RC2 is weak and is off as well.
+        foreach (var cipher in new[]
+                 {
+                     "RC4 128/128", "RC4 64/128", "RC4 56/128", "RC4 40/128",
+                     "RC2 128/128", "RC2 64/128", "RC2 56/128", "RC2 40/128",
+                     "Triple DES 168", "3DES 168/168", "DES 56/56", "NULL"
+                 })
             changes.Add(new($@"{Schannel}\Ciphers\{cipher}", "Enabled", 0, RegistryValueKind.DWord, $"Cipher {cipher} enabled"));
 
         changes.Add(new($@"{Schannel}\Hashes\MD5", "Enabled", 0, RegistryValueKind.DWord, "Hash MD5 enabled"));
