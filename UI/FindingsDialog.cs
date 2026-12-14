@@ -11,6 +11,8 @@ public sealed class FindingsDialog : Form
     private readonly IReadOnlyList<HealthFinding> _all;
     private readonly DataGridView _grid = new();
     private readonly TextBox _filter;
+    private readonly ComboBox _severityFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private readonly ComboBox _categoryFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Action<HealthFinding, bool> _onExecuteFinding;
 
     public FindingsDialog(
@@ -35,8 +37,20 @@ public sealed class FindingsDialog : Form
         };
         var banner = GridHelper.CreateBanner(summary, shaded: true);
 
-        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter);
+        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter, _severityFilter, _categoryFilter);
         _filter.TextChanged += (_, _) => ApplyFilter();
+        _severityFilter.Items.AddRange(["All severities", "Critical", "Warning", "Info"]);
+        _severityFilter.SelectedIndex = 0;
+        _categoryFilter.Items.Add("All categories");
+        foreach (var category in findings
+                     .Select(f => f.Category)
+                     .Where(c => c.Length > 0)
+                     .Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(c => c, StringComparer.OrdinalIgnoreCase))
+            _categoryFilter.Items.Add(category);
+        _categoryFilter.SelectedIndex = 0;
+        _severityFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
+        _categoryFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
 
         GridHelper.Configure(_grid);
         GridHelper.AttachRowTone<HealthFinding>(_grid, f =>
@@ -78,7 +92,11 @@ public sealed class FindingsDialog : Form
     private void ApplyFilter()
     {
         var q = _filter.Text;
+        var severity = _severityFilter.SelectedItem as string ?? "All severities";
+        var category = _categoryFilter.SelectedItem as string ?? "All categories";
         var filtered = _all.Where(f =>
+                (severity == "All severities" || f.Severity.Equals(severity, StringComparison.OrdinalIgnoreCase)) &&
+                (category == "All categories" || f.Category.Equals(category, StringComparison.OrdinalIgnoreCase)) &&
                 GridHelper.MatchesAny(q, f.Severity, f.Category, f.Target, f.Message, f.ActionLabel))
             .OrderBy(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? 0
                 : f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) ? 1

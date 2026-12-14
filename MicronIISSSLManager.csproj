@@ -6,6 +6,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-minimum</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- CA1822 and CA1859 are style suggestions (make instance services static, narrow return types).
+         They do not fit the service shape this app uses, so they stay off; all other warnings are errors. -->
+    <NoWarn>$(NoWarn);CA1822;CA1859</NoWarn>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>MICRON-IIS-SSL-Manager</AssemblyName>
     <RootNamespace>MicronIISSSLManager</RootNamespace>

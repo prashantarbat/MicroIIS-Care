@@ -91,7 +91,7 @@ public static class SslMappingReconciler
             return false;
 
         if (port is >= 44300 and <= 44399)
-            return row.IisBinding.StartsWith("(", StringComparison.Ordinal);
+            return row.IisBinding.StartsWith('(');
 
         return false;
     }

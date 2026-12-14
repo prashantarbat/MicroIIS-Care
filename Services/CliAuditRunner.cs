@@ -14,6 +14,8 @@ public static class CliAuditRunner
     [DllImport("kernel32.dll")]
     private static extern bool AttachConsole(int dwProcessId);
 
+    private static readonly JsonSerializerOptions JsonIndented = new() { WriteIndented = true };
+
     public static bool ShouldHandle(string[] args) =>
         args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
@@ -245,7 +247,7 @@ public static class CliAuditRunner
                 Findings = detailedFindings,
                 Renewals = renewals
             };
-            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine(JsonSerializer.Serialize(payload, JsonIndented));
         }
         else
         {

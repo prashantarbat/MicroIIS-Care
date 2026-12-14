@@ -32,6 +32,10 @@ public sealed class PlainHttpEndpointRow
     [DisplayName("Binding")]
     public string BindingInformation { get; init; } = "";
 
+    /// <summary>Result of the live check, empty until the user runs Check endpoints.</summary>
+    [DisplayName("Live check")]
+    public string LiveCheck { get; set; } = "";
+
     [Browsable(false)]
     public bool SiteHasHttps { get; init; }
 

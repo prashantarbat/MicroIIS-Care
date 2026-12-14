@@ -586,7 +586,7 @@ public sealed class IisService
             var reconciled = SslMappingReconciler.Reconcile(bindings, httpSys, iisInventoryAvailable: true);
             foreach (var issue in reconciled.Where(SslMappingReconciler.IsIssue))
             {
-                var isOrphan = issue.IisBinding.StartsWith("(", StringComparison.Ordinal);
+                var isOrphan = issue.IisBinding.StartsWith('(');
                 findings.Add(new HealthFinding
                 {
                     Severity = isOrphan ? "Info" : "Critical",

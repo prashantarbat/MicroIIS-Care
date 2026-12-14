@@ -28,6 +28,7 @@ public sealed partial class MainForm
     private readonly Button _deleteOrphanMapping = new();
     private readonly DataGridView _plainHttpGrid = new();
     private readonly Label _coverageState = new();
+    private readonly Button _checkEndpoints = new() { Text = "Check endpoints" };
     private TextBox _coverageFilter = null!;
     private IReadOnlyList<PlainHttpEndpointRow> _coverageRows = Array.Empty<PlainHttpEndpointRow>();
 
@@ -106,11 +107,42 @@ public sealed partial class MainForm
             : RowTone.Normal);
         var openIis = new Button { Text = "Open IIS Manager…" };
         openIis.Click += (_, _) => OpenIisManager();
-        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis);
+        _checkEndpoints.Click += (_, _) => CheckCoverageEndpoints();
+        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints);
         _coverageTab.Controls.Add(_plainHttpGrid);
         _coverageTab.Controls.Add(coverageFilterBar);
         _coverageTab.Controls.Add(coverageBanner);
         _coverageTab.Controls.Add(coverageBar);
+    }
+
+    private async void CheckCoverageEndpoints()
+    {
+        if (_coverageRows.Count == 0)
+        {
+            Notify("There are no plain HTTP endpoints to check.", "Nothing to check");
+            return;
+        }
+
+        _checkEndpoints.Enabled = false;
+        _checkEndpoints.Text = "Checking endpoints…";
+        var answered = 0;
+        try
+        {
+            foreach (var row in _coverageRows)
+            {
+                row.LiveCheck = await PlainHttpProbeService.CheckAsync(row.Endpoint);
+                if (!row.LiveCheck.StartsWith("No answer", StringComparison.Ordinal))
+                    answered++;
+            }
+            ApplyCoverageFilter();
+            _status.Text = $"Checked {_coverageRows.Count} plain HTTP endpoint(s); {answered} answered. " +
+                           "Redirects to HTTPS are shown in the Live check column.";
+        }
+        finally
+        {
+            _checkEndpoints.Text = "Check endpoints";
+            _checkEndpoints.Enabled = true;
+        }
     }
 
     private void OpenIisManager()

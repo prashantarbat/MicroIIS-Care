@@ -3,7 +3,7 @@ using MicronIISSSLManager.Services;
 
 namespace MicronIISSSLManager;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -35,12 +35,54 @@ internal static class Program
         }
 
         if (CliAuditRunner.ShouldHandle(args))
-            return CliAuditRunner.Run(args);
+        {
+            try
+            {
+                return CliAuditRunner.Run(args);
+            }
+            catch (Exception ex)
+            {
+                var log = AppLog.Write("CLI audit failed", ex);
+                Console.Error.WriteLine($"ERROR: {ex.Message}");
+                if (log.Length > 0)
+                    Console.Error.WriteLine($"Log: {log}");
+                return 3;
+            }
+        }
 
         ApplicationConfiguration.Initialize();
+        InstallCrashHandlers();
+        AppLog.Prune();
         Application.Run(new MainForm());
         return 0;
     }
 }
 
 internal sealed record UiResumeState(string TabKey, string SiteName, string BindingInformation);
+
+internal static partial class Program
+{
+    /// <summary>
+    /// Keeps one bad click from closing the window silently: write the error and its stack to the
+    /// daily log, then tell the user where the file is.
+    /// </summary>
+    private static void InstallCrashHandlers()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => ReportCrash("UI thread error", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            ReportCrash("Unhandled error", e.ExceptionObject as Exception);
+    }
+
+    private static void ReportCrash(string context, Exception? error)
+    {
+        var log = AppLog.Write(context, error);
+        var detail = error?.Message ?? "Unknown error.";
+        var where = log.Length > 0 ? $"\n\nLog file: {log}" : "";
+        MessageBox.Show(
+            $"MICRON IIS SSL Manager hit an error and will stay open.\n\n{detail}{where}",
+            "Unexpected error",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Error);
+    }
+}
