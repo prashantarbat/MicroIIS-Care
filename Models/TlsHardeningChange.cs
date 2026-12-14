@@ -15,6 +15,13 @@ public sealed record TlsHardeningChange(
     string Label)
 {
     public string TargetText => Kind == RegistryValueKind.DWord
-        ? Convert.ToInt32(TargetValue, CultureInfo.InvariantCulture) == 1 ? "1 (enabled)" : "0 (disabled)"
+        ? DwordText(Name, Convert.ToInt32(TargetValue, CultureInfo.InvariantCulture))
         : TargetValue.ToString() ?? "";
+
+    /// <summary>
+    /// A DWORD reads by its value name. "DisabledByDefault = 0" means not disabled, not "disabled".
+    /// </summary>
+    public static string DwordText(string name, int value) => name == "DisabledByDefault"
+        ? value == 1 ? "1 (disabled by default)" : "0 (not disabled by default)"
+        : value == 1 ? "1 (enabled)" : "0 (disabled)";
 }

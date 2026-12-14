@@ -27,9 +27,14 @@ public sealed class TlsHardeningServiceTests
         Assert.Contains(changes, c => c.Label == "Hash MD5 enabled" && Equals(c.TargetValue, 0));
 
         var order = Assert.Single(changes, c => c.Name == "Functions");
-        Assert.Contains("TLS_AES_256_GCM_SHA384", order.TargetValue.ToString());
-        Assert.DoesNotContain("RC4", order.TargetValue.ToString());
-        Assert.DoesNotContain("3DES", order.TargetValue.ToString());
+        var suites = order.TargetValue.ToString()!;
+        Assert.StartsWith("TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("RC4", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("3DES", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("CBC", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("_DHE_", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("TLS_RSA_WITH", suites, StringComparison.Ordinal);
+        Assert.DoesNotContain("_WITH_CHACHA20", suites, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -81,6 +86,43 @@ public sealed class TlsHardeningServiceTests
         Assert.Equal(changes.Count, restored);
         Assert.Equal(1, Convert.ToInt32(store.GetValue(ssl2.Path, ssl2.Name)));
         Assert.Null(store.GetValue(changes.First(c => c.Label == "TLS 1.3 (server) enabled").Path, "Enabled"));
+    }
+
+    [Fact]
+    public void DisabledByDefaultReadsByItsOwnName()
+    {
+        var changes = TlsHardeningService.ModernProfile();
+
+        Assert.Equal("1 (disabled by default)",
+            changes.First(c => c.Label == "SSL 3.0 (server) disabled by default").TargetText);
+        Assert.Equal("0 (not disabled by default)",
+            changes.First(c => c.Label == "TLS 1.2 (server) enabled by default").TargetText);
+        Assert.Equal("0 (disabled)",
+            changes.First(c => c.Label == "SSL 3.0 (server) enabled").TargetText);
+
+        var store = new MemoryRegistryStore();
+        var tls12 = changes.First(c => c.Label == "TLS 1.2 (server) enabled by default");
+        store.SetValue(tls12.Path, tls12.Name, 1, RegistryValueKind.DWord);
+        Assert.Equal("1 (disabled by default)", TlsHardeningService.CurrentText(tls12, store));
+    }
+
+    [Fact]
+    public void RestoreReadBackFindsAValueAnotherPolicyChanged()
+    {
+        var store = new MemoryRegistryStore();
+        var changes = TlsHardeningService.ModernProfile();
+        TlsHardeningService.Apply(changes, store);
+        var backup = TlsHardeningService.CreateBackup(changes, store);
+        TlsHardeningService.Restore(backup, store);
+        Assert.Empty(TlsHardeningService.VerifyBackup(backup, store));
+
+        var md5 = changes.First(c => c.Label == "Hash MD5 enabled");
+        store.SetValue(md5.Path, md5.Name, 1, RegistryValueKind.DWord);
+
+        var wrong = TlsHardeningService.VerifyBackup(backup, store);
+
+        Assert.Single(wrong);
+        Assert.Contains("MD5", wrong[0], StringComparison.Ordinal);
     }
 
     [Fact]

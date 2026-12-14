@@ -644,7 +644,7 @@ public sealed class HelpDialog : Form
                     "• TLS 1.2 and TLS 1.3: on.\n" +
                     "• RC4, RC2, 3DES (written as both 'Triple DES 168' and its older name 'Triple DES 168/168'), DES and NULL ciphers: off.\n" +
                     "• MD5 hash: off.\n" +
-                    "• Cipher suite order: TLS 1.3 suites first, then ECDHE with AES-GCM or ChaCha20 only. No CBC suites and no static RSA key exchange.\n" +
+                    "• Cipher suite order: TLS 1.3 suites first, then ECDHE with AES-GCM only. No CBC, no DHE and no static RSA key exchange.\n" +
                     "This closes DROWN (SSL 2.0), POODLE (SSL 3.0), FREAK and Logjam (export suites and TLS 1.0/1.1), and BEAST (TLS 1.0 and CBC suites)."),
                 new("Before You Apply",
                     "• The change is machine-wide. Every site and every other program on this server uses the same SCHANNEL settings.\n" +
@@ -652,12 +652,12 @@ public sealed class HelpDialog : Form
                     "• A JSON backup of the current values is written to the backup folder before any value changes. If the backup cannot be written, nothing is changed.\n" +
                     "• After applying, restart IIS or Windows, then run Audit TLS / Ciphers and Verify TLS to confirm what clients receive."),
                 new("Read-Back Check",
-                    "After writing, the dialog reads every value again and compares it with the target. The result names any value that did not stick, and the change journal records the same text. The grid marks a row green when it already matches the target and amber when it does not."),
+                    "After writing, the dialog reads every value again and compares it with the target. The result names any value that did not stick, and the change journal records the same text. A restore is checked the same way: the dialog compares every value with the backup and names any value that another policy changed back. The grid marks a row green when it matches and amber when it does not. In the grid, a value reads by its own name, so 'DisabledByDefault = 0' shows as '0 (not disabled by default)'."),
                 new("Restore and Export",
                     "• Restore from backup… puts back the values in a backup JSON file, including deleting values that did not exist before.\n" +
                     "• Export .reg… writes the target state as a registry file, for review by another administrator or for a manual import."),
                 new("Limits",
-                    "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 keys and suites are ignored on Windows Server 2019 and earlier, so an older server keeps its current TLS 1.2 behaviour. Test one server before you apply the change to a farm.")
+                    "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 keys and suites are ignored on Windows Server 2019 and earlier, so an older server keeps its current TLS 1.2 behaviour. The modern list has no DHE suite; a client that needs DHE cannot connect after the change. Test one server before you apply the change to a farm.")
             ])
     ];
 }

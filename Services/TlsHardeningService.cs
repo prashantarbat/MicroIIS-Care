@@ -50,15 +50,14 @@ public static class TlsHardeningService
     private static readonly JsonSerializerOptions BackupOptions = new() { WriteIndented = true };
 
     /// <summary>
-    /// TLS 1.3 suites first, then ECDHE with AEAD only. No CBC, no static RSA key exchange, no RC4,
-    /// no 3DES. This order also removes the export suites that FREAK and Logjam use.
+    /// TLS 1.3 suites first, then ECDHE with AES-GCM. No CBC, no DHE, no static RSA key exchange,
+    /// no RC4 and no 3DES. Schannel has no TLS 1.2 ChaCha20 suite, so only the TLS 1.3 one is listed.
+    /// This order also removes the export suites that FREAK and Logjam use.
     /// </summary>
     public const string ModernSuiteOrder =
         "TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256,TLS_CHACHA20_POLY1305_SHA256," +
         "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256," +
-        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256," +
-        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256," +
-        "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,TLS_DHE_RSA_WITH_AES_128_GCM_SHA256";
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
 
     /// <summary>Every value the modern profile writes, in a stable order.</summary>
     public static IReadOnlyList<TlsHardeningChange> ModernProfile()
@@ -110,7 +109,7 @@ public static class TlsHardeningService
             return "(not set)";
 
         if (change.Kind == RegistryValueKind.DWord)
-            return Convert.ToInt32(value, CultureInfo.InvariantCulture) == 1 ? "1 (enabled)" : "0 (disabled)";
+            return TlsHardeningChange.DwordText(change.Name, Convert.ToInt32(value, CultureInfo.InvariantCulture));
 
         var text = AsText(value);
         return text.Length <= 80 ? text : text[..77] + "…";
@@ -222,6 +221,29 @@ public static class TlsHardeningService
         {
             return (0, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Values that do not match a backup after a restore. A group policy or another tool can put a
+    /// value back, so the restore is checked, not assumed.
+    /// </summary>
+    public static IReadOnlyList<string> VerifyBackup(string backupJson, IRegistryStore store)
+    {
+        var backup = JsonSerializer.Deserialize<BackupFile>(backupJson);
+        if (backup is null)
+            return ["The backup file is empty or not valid JSON."];
+
+        var wrong = new List<string>();
+        foreach (var entry in backup.Entries)
+        {
+            var value = store.GetValue(entry.Path, entry.Name);
+            var text = value is null ? null : AsText(value);
+            var matches = entry.Existed ? string.Equals(text, entry.Value, StringComparison.Ordinal) : text is null;
+            if (!matches)
+                wrong.Add($"{entry.Name} ({entry.Path})");
+        }
+
+        return wrong;
     }
 
     /// <summary>A .reg file with the target state, for a manual import or a review by another admin.</summary>

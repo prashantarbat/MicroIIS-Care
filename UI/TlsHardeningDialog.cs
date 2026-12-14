@@ -152,7 +152,8 @@ public sealed class TlsHardeningDialog : Form
             MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.Yes) return;
 
-        var (restored, error) = TlsHardeningService.Restore(File.ReadAllText(open.FileName), _store);
+        var json = File.ReadAllText(open.FileName);
+        var (restored, error) = TlsHardeningService.Restore(json, _store);
         RefreshRows();
 
         if (error.Length > 0)
@@ -163,10 +164,16 @@ public sealed class TlsHardeningDialog : Form
         }
 
         Changed = true;
-        var verification = $"{restored} value(s) restored. Restart IIS or Windows, then run Audit TLS / Ciphers.";
+        var wrong = TlsHardeningService.VerifyBackup(json, _store);
+        var verification = wrong.Count == 0
+            ? $"{restored} value(s) restored and read back as before. Restart IIS or Windows, then run Audit TLS / Ciphers."
+            : $"{restored} value(s) restored, but {wrong.Count} did not read back: " +
+              string.Join("; ", wrong.Take(3)) + ". Another policy may override them.";
         _state.Text = verification;
-        _journal("TLS hardening restore", Path.GetFileName(open.FileName), $"{restored} values restored.", true, verification);
-        MessageBox.Show(this, verification, "TLS settings restored", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        _journal("TLS hardening restore", Path.GetFileName(open.FileName), $"{restored} values restored.",
+            wrong.Count == 0, verification);
+        MessageBox.Show(this, verification, "TLS settings restored", MessageBoxButtons.OK,
+            wrong.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
     private void ExportReg()
