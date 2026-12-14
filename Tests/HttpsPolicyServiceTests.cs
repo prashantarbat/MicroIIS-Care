@@ -163,6 +163,104 @@ public sealed class HttpsPolicyServiceTests
         Assert.Contains("does not exist", preview.Error, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RestorePutsTheOriginalFileBackAndReadsItBack()
+    {
+        using var folder = new TempFolder();
+        var original = "<configuration><system.webServer><defaultDocument><files><add value=\"home.html\" /></files></defaultDocument></system.webServer></configuration>";
+        File.WriteAllText(folder.WebConfig, original);
+        var service = new HttpsPolicyService();
+
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        var applied = service.Apply(preview, Both, folder.Backups);
+        Assert.True(applied.Ok, applied.Error);
+        var backup = Assert.IsType<WebConfigBackupRecord>(applied.Backup);
+
+        var records = service.GetBackups(folder.Backups, folder.WebConfig, out var warnings);
+        Assert.Empty(warnings);
+        Assert.Single(records);
+
+        var result = service.Restore(backup);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(original, File.ReadAllText(folder.WebConfig));
+        Assert.Contains("SHA-256", result.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RestoreRemovesAFileThatDidNotExistBefore()
+    {
+        using var folder = new TempFolder();
+        var service = new HttpsPolicyService();
+
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        var applied = service.Apply(preview, Both, folder.Backups);
+        Assert.True(applied.Ok, applied.Error);
+        var backup = Assert.IsType<WebConfigBackupRecord>(applied.Backup);
+        Assert.True(File.Exists(folder.WebConfig));
+
+        var result = service.Restore(backup);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.False(File.Exists(folder.WebConfig));
+    }
+
+    [Fact]
+    public void RestoreRefusesATamperedBackupAndLeavesTheFileAlone()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.WebConfig, "<configuration><system.webServer /></configuration>");
+        var service = new HttpsPolicyService();
+
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        var applied = service.Apply(preview, Both, folder.Backups);
+        var backup = Assert.IsType<WebConfigBackupRecord>(applied.Backup);
+        var appliedText = File.ReadAllText(folder.WebConfig);
+
+        File.AppendAllText(backup.BackupPath, "tampered");
+
+        var result = service.Restore(backup);
+
+        Assert.False(result.Ok);
+        Assert.Contains("does not match its recorded hash", result.Error, StringComparison.Ordinal);
+        Assert.Equal(appliedText, File.ReadAllText(folder.WebConfig));
+    }
+
+    [Fact]
+    public void RecordThatFailedItsBackupCheckIsNotRestored()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.WebConfig, "<configuration><system.webServer /></configuration>");
+        var service = new HttpsPolicyService();
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        var applied = service.Apply(preview, Both, folder.Backups);
+        var backup = Assert.IsType<WebConfigBackupRecord>(applied.Backup);
+        var appliedText = File.ReadAllText(folder.WebConfig);
+
+        var result = service.Restore(backup with { ReadBackOk = false });
+
+        Assert.False(result.Ok);
+        Assert.Contains("read-back check", result.Error, StringComparison.Ordinal);
+        Assert.Equal(appliedText, File.ReadAllText(folder.WebConfig));
+    }
+
+    [Fact]
+    public void GetBackupsIgnoresOtherFilesAndReportsABrokenRecord()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.WebConfig, "<configuration><system.webServer /></configuration>");
+        var service = new HttpsPolicyService();
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        Assert.True(service.Apply(preview, Both, folder.Backups).Ok);
+
+        File.WriteAllText(Path.Combine(folder.Backups, "webconfig-broken.json"), "{ broken");
+
+        var records = service.GetBackups(folder.Backups, folder.WebConfig, out var warnings);
+
+        Assert.Single(records);
+        Assert.Single(warnings);
+    }
+
     private sealed class TempFolder : IDisposable
     {
         private readonly string _root = Path.Combine(

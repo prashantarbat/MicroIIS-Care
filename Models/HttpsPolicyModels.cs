@@ -30,16 +30,19 @@ public sealed record HttpsPolicyPreview(
 /// proves what the file looked like. PreviouslyExisted is false for a new file.
 /// </summary>
 public sealed record WebConfigBackupRecord(
-    string FilePath,
-    DateTime CreatedLocal,
-    DateTime CreatedUtc,
-    string SiteName,
-    string WebConfigPath,
-    string BackupPath,
-    bool PreviouslyExisted,
-    string Sha256,
-    bool ReadBackOk,
-    string ReadBackNote);
+    [property: System.ComponentModel.Browsable(false)] string FilePath,
+    [property: System.ComponentModel.DisplayName("Saved")] DateTime CreatedLocal,
+    [property: System.ComponentModel.Browsable(false)] DateTime CreatedUtc,
+    [property: System.ComponentModel.DisplayName("Site")] string SiteName,
+    [property: System.ComponentModel.DisplayName("web.config")] string WebConfigPath,
+    [property: System.ComponentModel.Browsable(false)] string BackupPath,
+    [property: System.ComponentModel.DisplayName("Existed before")] bool PreviouslyExisted,
+    [property: System.ComponentModel.Browsable(false)] string Sha256,
+    [property: System.ComponentModel.DisplayName("Backup check")] bool ReadBackOk,
+    [property: System.ComponentModel.Browsable(false)] string ReadBackNote);
+
+/// <summary>Outcome of putting a web.config backup back.</summary>
+public sealed record WebConfigRestoreResult(bool Ok, string Error, string Detail);
 
 /// <summary>Outcome of a web.config write, with the backup that can undo it.</summary>
 public sealed record HttpsPolicyResult(bool Ok, string Error, string Detail, WebConfigBackupRecord? Backup);

@@ -141,6 +141,116 @@ public sealed class HttpsPolicyService
         }
     }
 
+    /// <summary>
+    /// Reads the web.config backup records in a folder, newest first. A record for another file is
+    /// skipped, and a broken record is reported in <paramref name="warnings"/> instead of stopping
+    /// the list.
+    /// </summary>
+    public IReadOnlyList<WebConfigBackupRecord> GetBackups(
+        string backupFolder,
+        string webConfigPath,
+        out IReadOnlyList<string> warnings)
+    {
+        var readWarnings = new List<string>();
+        warnings = readWarnings;
+        var records = new List<WebConfigBackupRecord>();
+
+        if (!Directory.Exists(backupFolder))
+            return records;
+
+        foreach (var path in Directory.EnumerateFiles(backupFolder, "webconfig-*.json"))
+        {
+            try
+            {
+                var record = JsonSerializer.Deserialize<WebConfigBackupRecord>(File.ReadAllText(path), RecordOptions);
+                if (record is null)
+                {
+                    readWarnings.Add($"{Path.GetFileName(path)} contains no web.config backup and was skipped.");
+                    continue;
+                }
+
+                if (!string.Equals(record.WebConfigPath, webConfigPath, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                records.Add(record);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                readWarnings.Add($"Could not read {Path.GetFileName(path)}: {ex.Message}");
+            }
+        }
+
+        return records.OrderByDescending(r => r.CreatedUtc).ToList();
+    }
+
+    /// <summary>
+    /// Puts a recorded web.config back. The backup copy is read and hashed first, the write goes to
+    /// a temporary name, and the target is read back and hashed again. When the file did not exist
+    /// before the change, the restore removes the file that the change created.
+    /// </summary>
+    public WebConfigRestoreResult Restore(WebConfigBackupRecord record)
+    {
+        var target = record.WebConfigPath;
+
+        if (!record.ReadBackOk)
+            return new WebConfigRestoreResult(false,
+                "This backup did not pass its read-back check when it was written, so it is not restored.", "");
+
+        try
+        {
+            if (!record.PreviouslyExisted)
+            {
+                if (File.Exists(target))
+                    File.Delete(target);
+
+                return File.Exists(target)
+                    ? new WebConfigRestoreResult(false, $"The file was created by the change, but {target} is still present.", "")
+                    : new WebConfigRestoreResult(true, "", $"Removed {target}, which did not exist before the change.");
+            }
+
+            if (record.BackupPath.Length == 0 || !File.Exists(record.BackupPath))
+                return new WebConfigRestoreResult(false,
+                    $"The backup copy is missing: {record.BackupPath}. Nothing was changed.", "");
+
+            var bytes = File.ReadAllBytes(record.BackupPath);
+            var hash = Convert.ToHexString(SHA256.HashData(bytes));
+            if (record.Sha256.Length > 0 && !string.Equals(hash, record.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return new WebConfigRestoreResult(false,
+                    $"The backup copy does not match its recorded hash. Nothing was changed.\n\n" +
+                    $"Recorded: {record.Sha256}\nFound: {hash}", "");
+            }
+
+            var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temporary, bytes);
+                File.Move(temporary, target, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+
+            var restored = File.ReadAllBytes(target);
+            var restoredHash = Convert.ToHexString(SHA256.HashData(restored));
+            if (!string.Equals(restoredHash, hash, StringComparison.OrdinalIgnoreCase))
+            {
+                return new WebConfigRestoreResult(false,
+                    $"The restored file does not match the backup. It was read back with hash {restoredHash} instead of {hash}.", "");
+            }
+
+            return new WebConfigRestoreResult(true, "",
+                $"Restored {target} from {record.BackupPath} ({bytes.Length} bytes, SHA-256 read back and matched). " +
+                "Restart the site or recycle its application pool to load it.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new WebConfigRestoreResult(false, ex.Message, "");
+        }
+    }
+
     private static WebConfigBackupRecord CreateBackup(HttpsPolicyPreview preview, byte[]? original, string backupFolder)
     {
         Directory.CreateDirectory(backupFolder);

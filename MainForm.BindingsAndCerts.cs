@@ -113,8 +113,11 @@ public sealed partial class MainForm
         openIis.Click += (_, _) => OpenIisManager();
         var applyPolicy = new Button { Text = "Apply HSTS / HTTPS redirect…" };
         applyPolicy.Click += (_, _) => ApplyHttpsPolicyToSelectedSite();
+        var restorePolicy = new Button { Text = "Restore web.config…" };
+        restorePolicy.Click += (_, _) => RestoreHttpsPolicy();
         _checkEndpoints.Click += (_, _) => CheckCoverageEndpoints();
-        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints, applyPolicy);
+        var coverageBar = GridHelper.CreateActionFlowBar(
+            DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints, applyPolicy, restorePolicy);
         _coverageTab.Controls.Add(_plainHttpGrid);
         _coverageTab.Controls.Add(coverageFilterBar);
         _coverageTab.Controls.Add(coverageBanner);
@@ -204,6 +207,43 @@ public sealed partial class MainForm
 
         _status.Text = $"web.config updated for {row.SiteName}. Restart the site or recycle its application pool, then check the endpoint again.";
         _coverageState.Text = HttpsCoverageService.Summarize(_coverageRows);
+    }
+
+    /// <summary>
+    /// Lists the recorded web.config backups for the selected endpoint's site and lets the
+    /// operator put one back. The restore writes the file and hashes it again.
+    /// </summary>
+    private void RestoreHttpsPolicy()
+    {
+        if (_plainHttpGrid.SelectedRows.Count == 0 ||
+            _plainHttpGrid.SelectedRows[0].DataBoundItem is not PlainHttpEndpointRow row)
+        {
+            Notify("Select a plain HTTP endpoint first. Its website decides which web.config is restored.",
+                "Restore web.config");
+            return;
+        }
+
+        if (row.PhysicalPath.Length == 0)
+        {
+            Notify("The IIS site root folder is unknown, so its web.config cannot be found. Refresh IIS first.",
+                "Restore web.config");
+            return;
+        }
+
+        var webConfigPath = Path.Combine(row.PhysicalPath, "web.config");
+        using var dlg = new WebConfigRestoreDialog(
+            row.SiteName,
+            webConfigPath,
+            _settings.BackupFolder,
+            IsAdministrator(),
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok));
+
+        dlg.ShowDialog(this);
+
+        if (!dlg.Restored) return;
+
+        _status.Text = $"web.config restored for {row.SiteName}. Restart the site or recycle its application pool.";
     }
 
     private void OpenIisManager()
