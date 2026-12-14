@@ -680,12 +680,12 @@ public sealed partial class MainForm : Form
     private void OpenTlsHardening()
     {
         using var dlg = new TlsHardeningDialog(IsAdministrator(), _settings.BackupFolder,
-            (action, target, ok, verification) =>
-                ChangeJournalService.Record(action, target, "SCHANNEL values written.", verification, ok));
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok));
         dlg.ShowDialog(this);
 
         if (!dlg.Changed) return;
-        _status.Text = "TLS hardening changed. Restart IIS or Windows, then verify TLS.";
+        _status.Text = "TLS settings changed. Restart IIS or Windows, then verify TLS.";
         RefreshHealthFindings();
     }
 

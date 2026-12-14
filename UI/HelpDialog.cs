@@ -642,7 +642,7 @@ public sealed class HelpDialog : Form
                     "Open it from View → Harden TLS (SCHANNEL)… or the 'Harden TLS…' button on HTTPS Bindings. The modern profile writes these SCHANNEL values for both the server and the client side:\n" +
                     "• SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1: off.\n" +
                     "• TLS 1.2 and TLS 1.3: on.\n" +
-                    "• RC4, RC2, 3DES (both the 'Triple DES 168' and '3DES 168/168' key names), DES and NULL ciphers: off.\n" +
+                    "• RC4, RC2, 3DES (written as both 'Triple DES 168' and its older name 'Triple DES 168/168'), DES and NULL ciphers: off.\n" +
                     "• MD5 hash: off.\n" +
                     "• Cipher suite order: TLS 1.3 suites first, then ECDHE with AES-GCM or ChaCha20 only. No CBC suites and no static RSA key exchange.\n" +
                     "This closes DROWN (SSL 2.0), POODLE (SSL 3.0), FREAK and Logjam (export suites and TLS 1.0/1.1), and BEAST (TLS 1.0 and CBC suites)."),
@@ -657,7 +657,7 @@ public sealed class HelpDialog : Form
                     "• Restore from backup… puts back the values in a backup JSON file, including deleting values that did not exist before.\n" +
                     "• Export .reg… writes the target state as a registry file, for review by another administrator or for a manual import."),
                 new("Limits",
-                    "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 suites depend on the Windows build, so an older server may ignore them. Test one server before you apply the change to a farm.")
+                    "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 keys and suites are ignored on Windows Server 2019 and earlier, so an older server keeps its current TLS 1.2 behaviour. Test one server before you apply the change to a farm.")
             ])
     ];
 }

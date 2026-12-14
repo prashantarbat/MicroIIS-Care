@@ -85,17 +85,18 @@ public static class TlsHardeningService
             }
         }
 
-        // "Triple DES 168" is the key name current Windows uses; "3DES 168/168" stays for older
-        // builds. RC2 is weak and is off as well.
+        // "Triple DES 168" is the key name current Windows uses. "Triple DES 168/168" is the older
+        // name that some builds still read. RC2 has 40, 56 and 128-bit keys only.
         foreach (var cipher in new[]
                  {
                      "RC4 128/128", "RC4 64/128", "RC4 56/128", "RC4 40/128",
-                     "RC2 128/128", "RC2 64/128", "RC2 56/128", "RC2 40/128",
-                     "Triple DES 168", "3DES 168/168", "DES 56/56", "NULL"
+                     "RC2 128/128", "RC2 56/128", "RC2 40/128",
+                     "Triple DES 168", "Triple DES 168/168", "DES 56/56", "NULL"
                  })
             changes.Add(new($@"{Schannel}\Ciphers\{cipher}", "Enabled", 0, RegistryValueKind.DWord, $"Cipher {cipher} enabled"));
 
         changes.Add(new($@"{Schannel}\Hashes\MD5", "Enabled", 0, RegistryValueKind.DWord, "Hash MD5 enabled"));
+        // The SSL Cipher Suite Order policy stores this as REG_SZ text, comma separated.
         changes.Add(new(SuiteOrderPath, "Functions", ModernSuiteOrder, RegistryValueKind.String, "Cipher suite order"));
 
         return changes;
@@ -111,7 +112,7 @@ public static class TlsHardeningService
         if (change.Kind == RegistryValueKind.DWord)
             return Convert.ToInt32(value, CultureInfo.InvariantCulture) == 1 ? "1 (enabled)" : "0 (disabled)";
 
-        var text = value.ToString() ?? "";
+        var text = AsText(value);
         return text.Length <= 80 ? text : text[..77] + "…";
     }
 
@@ -139,7 +140,8 @@ public static class TlsHardeningService
     public static IReadOnlyList<TlsHardeningChange> Verify(IReadOnlyList<TlsHardeningChange> changes, IRegistryStore store) =>
         changes.Where(change => !Matches(change, store)).ToList();
 
-    private static bool Matches(TlsHardeningChange change, IRegistryStore store)
+    /// <summary>True when the current value equals the target.</summary>
+    public static bool Matches(TlsHardeningChange change, IRegistryStore store)
     {
         var value = store.GetValue(change.Path, change.Name);
         if (value is null)
@@ -149,8 +151,12 @@ public static class TlsHardeningService
             return Convert.ToInt32(value, CultureInfo.InvariantCulture) ==
                    Convert.ToInt32(change.TargetValue, CultureInfo.InvariantCulture);
 
-        return string.Equals(value.ToString(), change.TargetValue.ToString(), StringComparison.Ordinal);
+        return string.Equals(AsText(value), change.TargetValue.ToString(), StringComparison.Ordinal);
     }
+
+    /// <summary>Text of a value. A multi-string (the local cipher order list) is joined with commas.</summary>
+    private static string AsText(object value) =>
+        value is string[] parts ? string.Join(",", parts) : value.ToString() ?? "";
 
     /// <summary>JSON of the values as they are now, so a restore can put them back.</summary>
     public static string CreateBackup(IReadOnlyList<TlsHardeningChange> changes, IRegistryStore store)
@@ -163,8 +169,15 @@ public static class TlsHardeningService
                 Path = change.Path,
                 Name = change.Name,
                 Existed = value is not null,
-                Value = value?.ToString() ?? "",
-                Kind = change.Kind.ToString()
+                Value = value is null ? "" : AsText(value),
+                // Store the type that is really there: a GPO may hold the suite order as a
+                // multi-string even though the profile writes it as text.
+                Kind = (value switch
+                {
+                    string[] => RegistryValueKind.MultiString,
+                    int => RegistryValueKind.DWord,
+                    _ => change.Kind
+                }).ToString()
             };
         }).ToList();
 
@@ -193,9 +206,12 @@ public static class TlsHardeningService
                 }
 
                 var kind = Enum.Parse<RegistryValueKind>(entry.Kind);
-                object value = kind == RegistryValueKind.DWord
-                    ? int.Parse(entry.Value, CultureInfo.InvariantCulture)
-                    : entry.Value;
+                object value = kind switch
+                {
+                    RegistryValueKind.DWord => int.Parse(entry.Value, CultureInfo.InvariantCulture),
+                    RegistryValueKind.MultiString => entry.Value.Split(',', StringSplitOptions.RemoveEmptyEntries),
+                    _ => entry.Value
+                };
                 store.SetValue(entry.Path, entry.Name, value, kind);
                 restored++;
             }

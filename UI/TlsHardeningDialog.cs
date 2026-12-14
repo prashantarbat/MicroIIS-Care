@@ -17,12 +17,12 @@ public sealed class TlsHardeningDialog : Form
     private readonly Label _state = new();
     private readonly bool _isAdministrator;
     private readonly string _backupFolder;
-    private readonly Action<string, string, bool, string> _journal;
+    private readonly Action<string, string, string, bool, string> _journal;
 
     /// <summary>True when at least one value was written in this session.</summary>
     public bool Changed { get; private set; }
 
-    public TlsHardeningDialog(bool isAdministrator, string backupFolder, Action<string, string, bool, string> journal)
+    public TlsHardeningDialog(bool isAdministrator, string backupFolder, Action<string, string, string, bool, string> journal)
     {
         _isAdministrator = isAdministrator;
         _backupFolder = backupFolder;
@@ -38,7 +38,7 @@ public sealed class TlsHardeningDialog : Form
         _state.Text = "Turns off SSL 2.0/3.0, TLS 1.0/1.1, RC4, 3DES, DES, NULL and MD5, keeps TLS 1.2/1.3, " +
                       "and sets a modern cipher suite order. This stops DROWN, POODLE, FREAK, Logjam and BEAST. " +
                       "It changes the whole machine, not one site. A backup is written before any change. " +
-                      "Restart IIS or Windows, then run Audit TLS / Ciphers.";
+                      "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers.";
         var banner = GridHelper.CreateBanner(_state, shaded: true);
 
         GridHelper.Configure(_grid);
@@ -69,7 +69,7 @@ public sealed class TlsHardeningDialog : Form
             Setting = change.Label,
             Current = TlsHardeningService.CurrentText(change, _store),
             Target = change.TargetText,
-            Matches = TlsHardeningService.Verify([change], _store).Count == 0
+            Matches = TlsHardeningService.Matches(change, _store)
         }).ToList();
 
         GridHelper.Bind(_grid, rows);
@@ -111,7 +111,7 @@ public sealed class TlsHardeningDialog : Form
         var (applied, error) = TlsHardeningService.Apply(_changes, _store);
         if (error.Length > 0)
         {
-            _journal("TLS hardening", "SCHANNEL (Modern profile)", false, $"Failed after {applied} value(s): {error}");
+            _journal("TLS hardening", "SCHANNEL (Modern profile)", $"Failed after {applied} value(s).", false, error);
             RefreshRows();
             MessageBox.Show(this, $"Stopped after {applied} value(s).\n\n{error}\n\nBackup: {backupPath}",
                 "TLS hardening failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -128,7 +128,7 @@ public sealed class TlsHardeningDialog : Form
               string.Join("; ", mismatches.Take(3).Select(m => m.Label)) + ".";
 
         _state.Text = verification;
-        _journal("TLS hardening", "SCHANNEL (Modern profile)", mismatches.Count == 0, verification);
+        _journal("TLS hardening", "SCHANNEL (Modern profile)", $"{applied} SCHANNEL values written.", mismatches.Count == 0, verification);
         MessageBox.Show(this, $"{applied} values written.\n\n{verification}\n\nBackup: {backupPath}",
             "TLS hardening applied", MessageBoxButtons.OK,
             mismatches.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
@@ -157,7 +157,7 @@ public sealed class TlsHardeningDialog : Form
 
         if (error.Length > 0)
         {
-            _journal("TLS hardening restore", Path.GetFileName(open.FileName), false, error);
+            _journal("TLS hardening restore", Path.GetFileName(open.FileName), "Restore failed.", false, error);
             MessageBox.Show(this, error, "Restore failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
@@ -165,7 +165,7 @@ public sealed class TlsHardeningDialog : Form
         Changed = true;
         var verification = $"{restored} value(s) restored. Restart IIS or Windows, then run Audit TLS / Ciphers.";
         _state.Text = verification;
-        _journal("TLS hardening restore", Path.GetFileName(open.FileName), true, verification);
+        _journal("TLS hardening restore", Path.GetFileName(open.FileName), $"{restored} values restored.", true, verification);
         MessageBox.Show(this, verification, "TLS settings restored", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 

@@ -18,10 +18,12 @@ public sealed class TlsHardeningServiceTests
         Assert.Contains(changes, c => c.Label == "TLS 1.2 (server) enabled" && Equals(c.TargetValue, 1));
         Assert.Contains(changes, c => c.Label == "TLS 1.3 (client) enabled" && Equals(c.TargetValue, 1));
         Assert.Contains(changes, c => c.Label == "Cipher Triple DES 168 enabled" && Equals(c.TargetValue, 0));
-        Assert.Contains(changes, c => c.Label == "Cipher 3DES 168/168 enabled" && Equals(c.TargetValue, 0));
+        Assert.Contains(changes, c => c.Label == "Cipher Triple DES 168/168 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Cipher RC4 128/128 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Cipher RC2 128/128 enabled" && Equals(c.TargetValue, 0));
         Assert.Contains(changes, c => c.Label == "Cipher RC2 40/128 enabled" && Equals(c.TargetValue, 0));
+        // Windows has no RC2 64/128 key; do not write one.
+        Assert.DoesNotContain(changes, c => c.Label.Contains("RC2 64/128", StringComparison.Ordinal));
         Assert.Contains(changes, c => c.Label == "Hash MD5 enabled" && Equals(c.TargetValue, 0));
 
         var order = Assert.Single(changes, c => c.Name == "Functions");
@@ -79,6 +81,28 @@ public sealed class TlsHardeningServiceTests
         Assert.Equal(changes.Count, restored);
         Assert.Equal(1, Convert.ToInt32(store.GetValue(ssl2.Path, ssl2.Name)));
         Assert.Null(store.GetValue(changes.First(c => c.Label == "TLS 1.3 (server) enabled").Path, "Enabled"));
+    }
+
+    [Fact]
+    public void MultiStringOrderStillReadsAndCompares()
+    {
+        var store = new MemoryRegistryStore();
+        var order = TlsHardeningService.ModernProfile().First(c => c.Name == "Functions");
+        var suites = TlsHardeningService.ModernSuiteOrder.Split(',');
+        store.SetValue(order.Path, order.Name, suites, RegistryValueKind.MultiString);
+
+        Assert.True(TlsHardeningService.Matches(order, store));
+        var shown = TlsHardeningService.CurrentText(order, store);
+        Assert.StartsWith("TLS_AES_256_GCM_SHA384,TLS_AES_128_GCM_SHA256", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("System.String", shown, StringComparison.Ordinal);
+
+        var backup = TlsHardeningService.CreateBackup([order], store);
+        store.SetValue(order.Path, order.Name, "TLS_AES_256_GCM_SHA384", RegistryValueKind.String);
+        var (restored, error) = TlsHardeningService.Restore(backup, store);
+
+        Assert.Equal("", error);
+        Assert.Equal(1, restored);
+        Assert.IsType<string[]>(store.GetValue(order.Path, order.Name));
     }
 
     [Fact]
