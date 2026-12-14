@@ -15,16 +15,24 @@ public sealed class FindingsDialog : Form
     private readonly Button _fixButton = new() { Text = "Quick fix selected…" };
     private readonly ComboBox _severityFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
     private readonly ComboBox _categoryFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+    private readonly CheckBox _showSuppressed = new() { Text = "Show accepted risks", AutoSize = true };
+    private readonly Button _suppressButton = new() { Text = "Accept risk…" };
     private readonly Action<HealthFinding, bool> _onExecuteFinding;
+    private readonly Action<HealthFinding, string, DateTime>? _onSuppress;
+    private readonly Action<HealthFinding>? _onUnsuppress;
 
     public FindingsDialog(
         IReadOnlyList<HealthFinding> findings,
         int bindingCount,
         int mappingCount,
-        Action<HealthFinding, bool> onExecuteFinding)
+        Action<HealthFinding, bool> onExecuteFinding,
+        Action<HealthFinding, string, DateTime>? onSuppress = null,
+        Action<HealthFinding>? onUnsuppress = null)
     {
         _all = findings;
         _onExecuteFinding = onExecuteFinding;
+        _onSuppress = onSuppress;
+        _onUnsuppress = onUnsuppress;
 
         Text = $"Binding & Topology Health Findings ({findings.Count})";
         GridHelper.ApplyAppIcon(this);
@@ -39,8 +47,10 @@ public sealed class FindingsDialog : Form
         };
         var banner = GridHelper.CreateBanner(summary, shaded: true);
 
-        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter, _severityFilter, _categoryFilter);
+        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter, _severityFilter, _categoryFilter, _showSuppressed);
         _filter.TextChanged += (_, _) => ApplyFilter();
+        _showSuppressed.CheckedChanged += (_, _) => ApplyFilter();
+        _showSuppressed.Visible = onSuppress is not null || findings.Any(f => f.SuppressionText.Length > 0);
         _severityFilter.Items.AddRange(["All severities", "Critical", "Warning", "Info"]);
         _severityFilter.SelectedIndex = 0;
         _categoryFilter.Items.Add("All categories");
@@ -84,10 +94,11 @@ public sealed class FindingsDialog : Form
         };
         _jumpButton.Click += (_, _) => TriggerSelected(runRemediation: false);
         _fixButton.Click += (_, _) => TriggerSelected(runRemediation: true);
+        _suppressButton.Click += (_, _) => ToggleSuppression();
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.CurrentCellChanged += (_, _) => UpdateButtons();
 
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, _jumpButton, _fixButton);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, _jumpButton, _fixButton, _suppressButton);
 
         Controls.Add(_grid);
         Controls.Add(filterBar);
@@ -112,6 +123,9 @@ public sealed class FindingsDialog : Form
     {
         var finding = _grid.CurrentRow?.DataBoundItem as HealthFinding;
         _fixButton.Visible = finding is not null && CanQuickFix(finding);
+        _suppressButton.Enabled = finding is not null && (_onSuppress is not null || _onUnsuppress is not null);
+        _suppressButton.Text = finding?.SuppressionActive == true ? "Remove acceptance" : "Accept risk…";
+        _suppressButton.Visible = _onSuppress is not null || _onUnsuppress is not null;
         _jumpButton.Text = finding?.ActionKind switch
         {
             FindingActionKind.OpenHttpCoverage => "Open HTTP Coverage",
@@ -126,6 +140,7 @@ public sealed class FindingsDialog : Form
         var severity = _severityFilter.SelectedItem as string ?? "All severities";
         var category = _categoryFilter.SelectedItem as string ?? "All categories";
         var filtered = _all.Where(f =>
+                (_showSuppressed.Checked || !f.SuppressionActive) &&
                 (severity == "All severities" || f.Severity.Equals(severity, StringComparison.OrdinalIgnoreCase)) &&
                 (category == "All categories" || f.Category.Equals(category, StringComparison.OrdinalIgnoreCase)) &&
                 GridHelper.MatchesAny(q, f.Severity, f.Category, f.Target, f.Message, f.ActionLabel))
@@ -139,11 +154,46 @@ public sealed class FindingsDialog : Form
 
     private static string BuildSummary(IReadOnlyList<HealthFinding> findings, int bindingCount, int mappingCount)
     {
-        var critical = findings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
-        var warnings = findings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+        var critical = findings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) && !f.SuppressionActive);
+        var warnings = findings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) && !f.SuppressionActive);
+        var accepted = findings.Count(f => f.SuppressionActive);
         return $"Checked {bindingCount} IIS HTTPS binding(s) and {mappingCount} Windows SSL mapping(s): " +
-               $"{critical} critical, {warnings} warning(s). Critical items appear first. " +
-               "Select a row to see its recommended next step; choose Quick fix only after reviewing it.";
+               $"{critical} critical, {warnings} warning(s)" +
+               (accepted > 0 ? $", {accepted} accepted risk(s) hidden until their review date" : "") +
+               ". Critical items appear first. Select a row to see its recommended next step; " +
+               "choose Quick fix only after reviewing it.";
+    }
+
+    private void ToggleSuppression()
+    {
+        if (_grid.CurrentRow?.DataBoundItem is not HealthFinding finding)
+        {
+            MessageBox.Show(this, "Select a finding row first.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (finding.SuppressionActive)
+        {
+            if (_onUnsuppress is null) return;
+            if (MessageBox.Show(this,
+                    $"Remove the accepted risk for '{finding.Category} — {finding.Target}'? The finding returns to the queue.",
+                    "Remove acceptance", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+
+            _onUnsuppress(finding);
+            ApplyFilter();
+            UpdateButtons();
+            return;
+        }
+
+        if (_onSuppress is null) return;
+
+        using var dialog = new SuppressFindingDialog(finding);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        _onSuppress(finding, dialog.Reason, dialog.ReviewLocal);
+        ApplyFilter();
+        UpdateButtons();
     }
 
     private void TriggerSelected(bool runRemediation)

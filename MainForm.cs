@@ -69,6 +69,7 @@ public sealed partial class MainForm : Form
     private IReadOnlyList<FarmBindingRow> _farmRows = Array.Empty<FarmBindingRow>();
     private IReadOnlyList<HealthFinding> _detailedFindings = Array.Empty<HealthFinding>();
     private readonly Dictionary<string, HealthFinding> _protocolFindings = new(StringComparer.OrdinalIgnoreCase);
+    private readonly FindingSuppressionService _suppressionService = new();
     private HttpSysSslDiscovery _httpSysLatest = new() { Error = "HTTP.sys mapping discovery has not run yet." };
     private bool _iisDiscoveryAvailable;
     private bool _certificateInventoryAvailable;

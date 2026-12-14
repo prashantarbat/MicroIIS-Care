@@ -488,6 +488,12 @@ public sealed class HelpDialog : Form
                     "• Shared non-SNI IP:Port endpoint conflicts and duplicate host:port bindings\n" +
                     "• IIS vs. HTTP.sys mismatches or missing kernel mappings and CCS resolution/naming errors.\n" +
                     "Double-click any finding (or click 'Quick fix selected…') to jump to the row and launch its remediation workflow directly."),
+                new("Accepted Risks (Suppressions)",
+                    "Select a finding and click 'Accept risk…'. Enter a reason of at least 5 characters and a review date after today. The finding then leaves the Overview queue and the counts, but stays in Findings under 'Show accepted risks', where its reason and review date are shown. The change journal records 'Finding accepted risk' with the reason, the target and the review date.\n" +
+                    "• Suppressions are keyed by category and target, so they survive Refresh IIS and a restart.\n" +
+                    "• When the review date passes, the finding returns to the queue by itself. The suppression stays in %ProgramData%\\MICRON\\IIS-SSL-Manager\\finding-suppressions.json for the audit.\n" +
+                    "• Select an accepted row and click 'Remove acceptance' to return it to the queue at once; that is journalled too.\n" +
+                    "• The CLI audit does not apply suppressions."),
                 new("Compliance Reports (HTML / CSV / JSON)",
                     "Click 'Export Report…' (or Ctrl+E) to generate a complete timestamped audit report containing bindings, TLS probe issuers/versions, HTTP.sys mappings, certificates, CCS posture, renewal readiness, and Findings in HTML (interactive styled summary), CSV, or structured JSON.")
             ]),

@@ -258,11 +258,12 @@ public sealed partial class MainForm
             : _iisDiscoveryAvailable ? _bindingRows.Count.ToString("N0")
             : "Not available";
 
-        var criticalCount = _detailedFindings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
-        var warningCount = _detailedFindings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+        var activeFindings = _detailedFindings.Where(f => !f.SuppressionActive).ToList();
+        var criticalCount = activeFindings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        var warningCount = activeFindings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
         _dashboardFindings.Text = !_hasCompletedDiscovery ? "Checking…"
             : _iisDiscoveryAvailable && _httpSysLatest.Succeeded ? $"{criticalCount:N0} critical, {warningCount:N0} warn"
-            : _detailedFindings.Count > 0 ? $"{_detailedFindings.Count:N0} (incomplete)"
+            : activeFindings.Count > 0 ? $"{activeFindings.Count:N0} (incomplete)"
             : "Check incomplete";
 
         var dueRenewals = _renewalRows.Count(r => r.SortRank is 0 or 1);
@@ -315,7 +316,7 @@ public sealed partial class MainForm
 
         // The queue is for work, not for inventory notes: Info rows stay in Findings only.
         var priority = _detailedFindings
-            .Where(f => !f.Severity.Equals("Info", StringComparison.OrdinalIgnoreCase))
+            .Where(f => !f.SuppressionActive && !f.Severity.Equals("Info", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(f => f.Category, StringComparer.OrdinalIgnoreCase)
             .Take(25)

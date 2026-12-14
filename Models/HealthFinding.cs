@@ -38,6 +38,17 @@ public sealed class HealthFinding
     [DisplayName("Recommended next step")]
     public string ActionLabel { get; init; } = "";
 
+    /// <summary>
+    /// Set by the suppression store: the accepted-risk text with its review date. It stays blank
+    /// for a normal finding and for an expired suppression, which returns to the queue.
+    /// </summary>
+    [DisplayName("Accepted risk")]
+    public string SuppressionText { get; set; } = "";
+
+    /// <summary>True while a saved suppression covers this finding and its review date is in the future.</summary>
+    [Browsable(false)]
+    public bool SuppressionActive { get; set; }
+
     [Browsable(false)]
     public FindingActionKind ActionKind { get; init; } = FindingActionKind.None;
 

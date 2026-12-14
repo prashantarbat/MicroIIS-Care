@@ -528,8 +528,22 @@ public sealed partial class MainForm
             });
         }
 
+        var (suppressions, suppressionError) = _suppressionService.Load();
+        FindingSuppressionService.Annotate(combined, suppressions, DateTime.UtcNow);
+        if (suppressionError.Length > 0)
+        {
+            combined.Add(new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "Suppression file",
+                Target = _suppressionService.FilePath,
+                Message = suppressionError,
+                ActionLabel = "Open the file location"
+            });
+        }
+
         _detailedFindings = combined;
-        _healthFindings.Text = $"Findings ({_detailedFindings.Count})";
+        _healthFindings.Text = $"Findings ({combined.Count(f => !f.SuppressionActive)})";
     }
 
     private void ShowHealthFindings()
@@ -538,8 +552,58 @@ public sealed partial class MainForm
             _detailedFindings,
             _bindingRows.Count,
             _rawMappings.Count,
-            ExecuteFindingAction);
+            ExecuteFindingAction,
+            SuppressFinding,
+            RemoveSuppression);
         dlg.ShowDialog(this);
+    }
+
+    /// <summary>Saves an accepted risk for one finding and records it in the change journal.</summary>
+    private void SuppressFinding(HealthFinding finding, string reason, DateTime reviewLocal)
+    {
+        // The review date covers the whole local day, so the finding returns the next day.
+        var reviewUtc = DateTime.SpecifyKind(reviewLocal.Date, DateTimeKind.Local)
+            .AddDays(1).AddTicks(-1).ToUniversalTime();
+
+        var (ok, error) = _suppressionService.Add(finding, reason, reviewUtc, Environment.UserName);
+        if (!ok)
+        {
+            MessageBox.Show(this, error, "Risk not accepted", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        ChangeJournalService.Record(
+            "Finding accepted risk",
+            $"{finding.Category} — {finding.Target}",
+            reason,
+            $"Hidden from the Overview queue until {reviewLocal:yyyy-MM-dd}.",
+            true);
+
+        RefreshHealthFindings();
+        UpdateDashboard();
+        _status.Text = $"Accepted risk saved for '{finding.Category}'. Review on {reviewLocal:yyyy-MM-dd}.";
+    }
+
+    /// <summary>Removes an accepted risk so the finding returns to the queue and the count.</summary>
+    private void RemoveSuppression(HealthFinding finding)
+    {
+        var (ok, error) = _suppressionService.Remove(finding);
+        if (!ok)
+        {
+            MessageBox.Show(this, error, "Acceptance not removed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        ChangeJournalService.Record(
+            "Finding acceptance removed",
+            $"{finding.Category} — {finding.Target}",
+            "Removed by the operator.",
+            "The finding returns to the queue.",
+            true);
+
+        RefreshHealthFindings();
+        UpdateDashboard();
+        _status.Text = $"Acceptance removed for '{finding.Category}'. The finding is back in the queue.";
     }
 
     private void ExecuteFindingAction(HealthFinding finding, bool runRemediation)
