@@ -1,0 +1,165 @@
+using MicronIISSSLManager.Models;
+using MicronIISSSLManager.Services;
+
+namespace MicronIISSSLManager.UI;
+
+/// <summary>
+/// Adds HSTS and a permanent HTTP-to-HTTPS redirect to one site's web.config. It shows the file
+/// path and the text that would be written, takes a backup first, and reads both the backup and
+/// the written file back.
+/// </summary>
+public sealed class HttpsPolicyDialog : Form
+{
+    private readonly HttpsPolicyService _service = new();
+    private readonly string _siteName;
+    private readonly string _wwwRoot;
+    private readonly string _backupFolder;
+    private readonly bool _isAdministrator;
+    private readonly Action<string, string, string, bool, string> _journal;
+    private readonly Label _state = new();
+    private readonly CheckBox _hsts = new() { Text = "Add HSTS header", AutoSize = true, Checked = true };
+    private readonly CheckBox _redirect = new() { Text = "Redirect HTTP to HTTPS", AutoSize = true, Checked = true };
+    private readonly TextBox _preview = new()
+    {
+        Multiline = true,
+        ReadOnly = true,
+        ScrollBars = ScrollBars.Both,
+        WordWrap = false,
+        Dock = DockStyle.Fill,
+        Font = new Font("Consolas", 9F),
+        BackColor = Color.White
+    };
+    private readonly Button _apply = new() { Text = "Apply to web.config…" };
+
+    /// <summary>True when the web.config was written in this session.</summary>
+    public bool Changed { get; private set; }
+
+    public HttpsPolicyDialog(
+        string siteName,
+        string wwwRoot,
+        bool isAdministrator,
+        string backupFolder,
+        Action<string, string, string, bool, string> journal)
+    {
+        _siteName = siteName;
+        _wwwRoot = wwwRoot;
+        _backupFolder = backupFolder;
+        _isAdministrator = isAdministrator;
+        _journal = journal;
+
+        Text = $"HSTS and HTTPS Redirect — {siteName}";
+        GridHelper.ApplyAppIcon(this);
+        Width = 880;
+        Height = 640;
+        MinimumSize = new Size(640, 420);
+        StartPosition = FormStartPosition.CenterParent;
+
+        var banner = GridHelper.CreateBanner(_state, shaded: true);
+
+        var options = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(8, 6, 8, 4),
+            BackColor = Color.White
+        };
+        _hsts.CheckedChanged += (_, _) => UpdatePreview();
+        _redirect.CheckedChanged += (_, _) => UpdatePreview();
+        options.Controls.Add(new Label
+        {
+            Text = "Changes:",
+            AutoSize = true,
+            Margin = new Padding(0, 6, 8, 6)
+        });
+        options.Controls.Add(_hsts);
+        options.Controls.Add(_redirect);
+
+        var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
+        _apply.Enabled = isAdministrator;
+        _apply.Click += (_, _) => ApplyChange();
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, _apply);
+
+        Controls.Add(_preview);
+        Controls.Add(options);
+        Controls.Add(banner);
+        Controls.Add(bottom);
+        CancelButton = close;
+
+        UpdatePreview();
+    }
+
+    private HttpsPolicyOptions Options => new(_hsts.Checked, _redirect.Checked);
+
+    private void UpdatePreview()
+    {
+        var options = Options;
+        if (!options.Any)
+        {
+            _state.Text = "Select HSTS, the HTTPS redirect, or both. Nothing is written until you apply.";
+            _preview.Text = "";
+            _apply.Enabled = false;
+            return;
+        }
+
+        var preview = _service.Inspect(_siteName, _wwwRoot, options);
+        _apply.Enabled = _isAdministrator && preview.Ok;
+        _state.Text = preview.Ok ? preview.Summary : preview.Error;
+        _preview.Text = preview.Ok
+            ? preview.UpdatedText
+            : "No preview. " + preview.Error;
+    }
+
+    private void ApplyChange()
+    {
+        if (!_isAdministrator)
+        {
+            MessageBox.Show(this, "Relaunch MICRON as administrator to change web.config.",
+                "Administrator rights needed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var options = Options;
+        var preview = _service.Inspect(_siteName, _wwwRoot, options);
+        if (!preview.Ok)
+        {
+            MessageBox.Show(this, preview.Error, "Cannot apply", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var changes = options is { AddHsts: true, AddRedirect: true }
+            ? "HSTS and the HTTPS redirect"
+            : options.AddHsts ? "HSTS" : "the HTTPS redirect";
+
+        var answer = MessageBox.Show(
+            this,
+            $"Add {changes} to this file?\n\n{preview.WebConfigPath}\n\n" +
+            "The current file is backed up and read back first. Restart the site or recycle its application pool afterwards.",
+            "Apply to web.config",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2);
+
+        if (answer != DialogResult.Yes)
+            return;
+
+        var result = _service.Apply(preview, options, _backupFolder);
+
+        _journal(
+            "HSTS / HTTPS redirect",
+            _siteName,
+            result.Ok ? result.Detail : result.Error,
+            result.Ok,
+            result.Ok ? "web.config and its backup were read back after the write." : "Not applied.");
+
+        if (!result.Ok)
+        {
+            MessageBox.Show(this, result.Error, "web.config not changed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        Changed = true;
+        MessageBox.Show(this, result.Detail, "web.config updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        UpdatePreview();
+    }
+}

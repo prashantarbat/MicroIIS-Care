@@ -41,6 +41,9 @@ public sealed class PlainHttpEndpointRow
     public string CheckedText { get; set; } = "";
 
     [Browsable(false)]
+    public string PhysicalPath { get; init; } = "";
+
+    [Browsable(false)]
     public bool SiteHasHttps { get; init; }
 
     [Browsable(false)]

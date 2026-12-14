@@ -35,6 +35,7 @@ public static class HttpsCoverageService
                 HostName = string.IsNullOrWhiteSpace(b.HostName) ? "(no host name)" : b.HostName,
                 Port = b.Port,
                 BindingInformation = b.BindingInformation,
+                PhysicalPath = b.PhysicalPath,
                 SiteHasHttps = httpsSites.Contains(b.SiteName),
                 IsLoopback = b.IsLoopback
             })

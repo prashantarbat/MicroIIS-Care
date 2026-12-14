@@ -606,8 +606,13 @@ public sealed class HelpDialog : Form
                     "• Loopback-only endpoints are Info and stay out of the Overview queue.\n" +
                     "• A live check that redirects to HTTPS removes that endpoint's warning. A redirect to another host does not, because the plain HTTP endpoint still answers.\n" +
                     "Click the banner above the grid to read the full summary text, and use the filter bar to narrow the list."),
+                new("Apply HSTS and the HTTPS Redirect",
+                    "Select one row and click 'Apply HSTS / HTTPS redirect…' to change that website's web.config. The page shows the file path and the exact text it will write, and lets you choose HSTS, the redirect, or both.\n" +
+                    "• HSTS adds a Strict-Transport-Security header with max-age=31536000.\n" +
+                    "• The redirect adds one permanent rule named 'MICRON redirect HTTP to HTTPS'. It sends HTTP requests to https://{HTTP_HOST}/{R:1}. The site needs the IIS URL Rewrite module; without it, IIS ignores the rule.\n" +
+                    "Before any write, the current web.config is copied to the backup folder and read back with a SHA-256 hash. After the write, the file is read back again to confirm both settings. A failed read-back puts the original bytes back. The change is recorded in the journal. Restart the site or recycle its application pool to load it."),
                 new("Limits",
-                    "The check runs from this computer over plain HTTP. It does not follow the redirect to test the HTTPS target, and it does not change IIS. Use 'Open IIS Manager…' to add or change bindings, then Refresh IIS.")
+                    "The check runs from this computer over plain HTTP. It does not follow the redirect to test the HTTPS target. It does not add bindings, and it does not install URL Rewrite. Use 'Open IIS Manager…' or the Bindings tab to add or change bindings, then Refresh IIS.")
             ]),
 
         new(

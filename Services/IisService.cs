@@ -76,7 +76,10 @@ public sealed class IisService
                 BindingInformation = binding.BindingInformation,
                 IpAddress = ip,
                 Port = port,
-                HostName = host
+                HostName = host,
+                PhysicalPath = site.Applications.FirstOrDefault(a => a.Path == "/")
+                    ?.VirtualDirectories.FirstOrDefault(v => v.Path == "/")
+                    ?.PhysicalPath ?? ""
             });
         }
         return rows.OrderBy(x => x.SiteName).ThenBy(x => x.HostName).ToList();

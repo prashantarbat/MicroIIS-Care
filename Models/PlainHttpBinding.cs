@@ -18,6 +18,9 @@ public sealed class PlainHttpBinding
 
     public string HostName { get; init; } = "";
 
+    /// <summary>Site root folder from IIS; used to locate web.config for an HSTS or redirect change.</summary>
+    public string PhysicalPath { get; init; } = "";
+
     /// <summary>Endpoint as a browser would write it, for example <c>http://portal.example.com:80</c>.</summary>
     public string Endpoint
     {

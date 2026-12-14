@@ -111,8 +111,10 @@ public sealed partial class MainForm
             : RowTone.Normal);
         var openIis = new Button { Text = "Open IIS Manager…" };
         openIis.Click += (_, _) => OpenIisManager();
+        var applyPolicy = new Button { Text = "Apply HSTS / HTTPS redirect…" };
+        applyPolicy.Click += (_, _) => ApplyHttpsPolicyToSelectedSite();
         _checkEndpoints.Click += (_, _) => CheckCoverageEndpoints();
-        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints);
+        var coverageBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints, applyPolicy);
         _coverageTab.Controls.Add(_plainHttpGrid);
         _coverageTab.Controls.Add(coverageFilterBar);
         _coverageTab.Controls.Add(coverageBanner);
@@ -172,6 +174,36 @@ public sealed partial class MainForm
         var current = _coverageRows.Select(r => r.Endpoint).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var key in _coverageChecks.Keys.Where(k => !current.Contains(k)).ToList())
             _coverageChecks.Remove(key);
+    }
+
+    /// <summary>
+    /// Opens the web.config change for the selected endpoint's site. The site root path comes from
+    /// discovery, so every row of the same site points at the same file.
+    /// </summary>
+    private void ApplyHttpsPolicyToSelectedSite()
+    {
+        if (_plainHttpGrid.SelectedRows.Count == 0 ||
+            _plainHttpGrid.SelectedRows[0].DataBoundItem is not PlainHttpEndpointRow row)
+        {
+            Notify("Select a plain HTTP endpoint first. Its website decides which web.config is changed.",
+                "HSTS and HTTPS redirect");
+            return;
+        }
+
+        using var dlg = new HttpsPolicyDialog(
+            row.SiteName,
+            row.PhysicalPath,
+            IsAdministrator(),
+            _settings.BackupFolder,
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok));
+
+        dlg.ShowDialog(this);
+
+        if (!dlg.Changed) return;
+
+        _status.Text = $"web.config updated for {row.SiteName}. Restart the site or recycle its application pool, then check the endpoint again.";
+        _coverageState.Text = HttpsCoverageService.Summarize(_coverageRows);
     }
 
     private void OpenIisManager()
