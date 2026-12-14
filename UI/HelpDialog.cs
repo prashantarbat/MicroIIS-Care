@@ -16,7 +16,9 @@ public enum HelpTopicKey
     SecurityAndSettings = 9,
     Troubleshooting = 10,
     Shortcuts = 11,
-    FarmAndCli = 12
+    FarmAndCli = 12,
+    HttpCoverage = 13,
+    Journal = 14
 }
 
 /// <summary>
@@ -575,6 +577,57 @@ public sealed class HelpDialog : Form
                     "  0 = Healthy (no Critical findings; or Warnings ignored without --fail-on-warn)\n" +
                     "  2 = Critical findings / host mismatches / TLS compliance issues detected\n" +
                     "  3 = Discovery/runtime error (for example missing Administrator permissions)")
+            ]),
+
+        new(
+            HelpTopicKey.HttpCoverage,
+            "14. HTTP Coverage Tab",
+            "Plain HTTP endpoints, live checks, and how coverage findings are raised.",
+            [
+                new("What the Tab Lists",
+                    "One row for every IIS binding that does not use HTTPS, including port 80 and any other plain HTTP binding:\n" +
+                    "• Site, Endpoint, Host name, Port, Binding: the endpoint as IIS holds it.\n" +
+                    "• HTTPS binding: Yes when the same site also has an HTTPS binding.\n" +
+                    "• Assessment: No HTTPS (red), Plain HTTP alongside HTTPS (amber), or Loopback only (normal, informational).\n" +
+                    "• Live check and Checked: the last result and when it ran. Both stay after Refresh IIS."),
+                new("Check Endpoints",
+                    "Click 'Check endpoints' to send a request to every listed endpoint from this computer. The check uses HEAD, falls back to GET when HEAD is refused, waits 8 seconds, and does not follow redirects. Each row then shows one of:\n" +
+                    "• Serves plain HTTP, or Serves plain HTTP (sign-in required)\n" +
+                    "• Answers 404 (no page), or Answers <status>\n" +
+                    "• Redirects to HTTPS (301/302/303/307/308)\n" +
+                    "• Redirects to plain HTTP, or Redirects to another host (unsafe)\n" +
+                    "• No answer (timed out) or No answer (<error>)"),
+                new("How Findings Use the Results",
+                    "• A site with no HTTPS binding raises a Warning. The first five sites are listed one by one; the rest appear in one summary finding.\n" +
+                    "• Sites that serve both HTTP and HTTPS raise one summary Warning.\n" +
+                    "• Loopback-only endpoints are Info and stay out of the Overview queue.\n" +
+                    "• A live check that redirects to HTTPS removes that endpoint's warning. A redirect to another host does not, because the plain HTTP endpoint still answers.\n" +
+                    "Click the banner above the grid to read the full summary text, and use the filter bar to narrow the list."),
+                new("Limits",
+                    "The check runs from this computer over plain HTTP. It does not follow the redirect to test the HTTPS target, and it does not change IIS. Use 'Open IIS Manager…' to add or change bindings, then Refresh IIS.")
+            ]),
+
+        new(
+            HelpTopicKey.Journal,
+            "15. Change Journal & Audit Trail",
+            "What the journal records, where it lives, how to read and verify it, and what the hash chain can and cannot prove.",
+            [
+                new("What Is Recorded",
+                    "The journal keeps one line for each change the app makes: certificate assignment, certificate removal, SSL mode change, HTTP.sys mapping sync and removal, CCS store file import, rename, removal and restore, renewal commit, and binding rollback.\n" +
+                    "Each line holds the time, time zone, action, target, detail, verification text, result, user, machine, and two hashes. It never stores passwords, private keys, or certificate contents."),
+                new("Where It Lives",
+                    $"The journal is written to:\n  {ChangeJournalService.FilePath}\n" +
+                    "It is append-only, one JSON object per line, and it stays after the app closes. A failed journal write does not block or undo the change it describes."),
+                new("View and Export",
+                    "• File → View Change Journal… opens a read-only view, newest first, with a Chain column (Hashed or Legacy (no hash)).\n" +
+                    "• 'Verify chain' recomputes the hashes and reports the first line that does not fit.\n" +
+                    "• 'Export…' writes CSV or JSON. File → Export Change Journal… does the same from the main window. The CSV includes both hashes."),
+                new("Time Zone",
+                    "New entries are written in UTC and store their zone. Entries written before the zone field existed show '(zone not recorded)' in the Time column and in the CSV, because their zone cannot be known."),
+                new("Hash Chain and Its Limits",
+                    "Each entry carries a SHA-256 hash of the entry before it, so Verify finds a line that was edited, removed in the middle, or reordered. It cannot prove the file is complete: a removed tail leaves a shorter chain that still verifies. It cannot prove the file is authentic either: the hash has no secret key, so anyone with write access can rebuild the whole chain. Legacy entries have no hash and are counted but not checked. The time zone is not part of the hash. Export the journal on a schedule and keep the export elsewhere for stronger evidence."),
+                new("Retention",
+                    "The journal never deletes itself. Export it on a schedule, keep the export, and archive or remove the live file only as part of your own retention policy.")
             ])
     ];
 }

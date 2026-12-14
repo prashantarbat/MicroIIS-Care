@@ -253,10 +253,12 @@ public sealed partial class MainForm : Form
         workflowsSub.DropDownItems.Add(MakeMenuItem("Central Certificate Store (CCS) Tab", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Ccs)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Renewal Posture && Handoff Tab", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Renewal)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Backups && Rollback Tab", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Backups)));
+        workflowsSub.DropDownItems.Add(MakeMenuItem("HTTP Coverage Tab", Keys.None, (_, _) => ShowHelp(HelpTopicKey.HttpCoverage)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Web Farm && CLI Automation", Keys.None, (_, _) => ShowHelp(HelpTopicKey.FarmAndCli)));
         workflowsSub.DropDownItems.Add(new ToolStripSeparator());
         workflowsSub.DropDownItems.Add(MakeMenuItem("Live TLS (SNI), Findings && Reports", Keys.None, (_, _) => ShowHelp(HelpTopicKey.TlsAndFindings)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Settings, Security && Passwords", Keys.None, (_, _) => ShowHelp(HelpTopicKey.SecurityAndSettings)));
+        workflowsSub.DropDownItems.Add(MakeMenuItem("Change Journal && Audit Trail", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Journal)));
         helpMenu.DropDownItems.Add(workflowsSub);
 
         helpMenu.DropDownItems.Add(MakeMenuItem("&Troubleshooting && Known Limitations", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Troubleshooting)));
