@@ -69,7 +69,7 @@ public static class CliAuditRunner
             settings = (settings with { RenewalWindowDays = w }).Normalized();
 
         if (!jsonStdout)
-            Console.WriteLine($"MICRON IIS SSL Manager V1.2 — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
+            Console.WriteLine($"MICRON IIS SSL Manager V{AppInfo.Version} — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
 
         IReadOnlyList<BindingRecord> bindings;
         try

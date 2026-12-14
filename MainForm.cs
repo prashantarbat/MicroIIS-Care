@@ -100,7 +100,7 @@ public sealed partial class MainForm : Form
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
 
-        Text = "MICRON IIS SSL Manager — V1.2";
+        Text = $"MICRON IIS SSL Manager — V{AppInfo.Version}";
         GridHelper.ApplyAppIcon(this);
         Width = 1400;
         Height = 820;

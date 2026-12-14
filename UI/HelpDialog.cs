@@ -23,7 +23,7 @@ public enum HelpTopicKey
 
 /// <summary>
 /// Classic searchable Windows Help Center dialog presenting comprehensive documentation for
-/// every tab, workflow, setting, security rule, and troubleshooting scenario in V1.2.
+/// every tab, workflow, setting, security rule, and troubleshooting scenario in the current release.
 /// </summary>
 public sealed class HelpDialog : Form
 {
@@ -45,7 +45,7 @@ public sealed class HelpDialog : Form
     {
         _allTopics = BuildTopics(settings.Normalized());
 
-        Text = "MICRON IIS SSL Manager — Help & Documentation (V1.2)";
+        Text = $"MICRON IIS SSL Manager — Help & Documentation (V{AppInfo.Version})";
         GridHelper.ApplyAppIcon(this);
         Width = 1080;
         Height = 720;
@@ -285,7 +285,7 @@ public sealed class HelpDialog : Form
         new(
             HelpTopicKey.Overview,
             "1. Overview & Quick Start",
-            "Architecture, design goals, and daily workflow for MICRON IIS SSL Manager V1.2.",
+            $"Architecture, design goals, and daily workflow for MICRON IIS SSL Manager V{AppInfo.Version}.",
             [
                 new("Purpose",
                     "MICRON IIS SSL Manager is a standalone Windows administration tool for local IIS 10 HTTPS infrastructure. Unlike the basic IIS Manager bindings screen, it correlates three layers side by side:\n" +

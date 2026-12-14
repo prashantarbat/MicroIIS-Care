@@ -15,7 +15,7 @@ public sealed class AboutDialog : Form
     {
         var norm = settings.Normalized();
         var asm = Assembly.GetExecutingAssembly();
-        var version = asm.GetName().Version?.ToString(3) ?? "1.2.0";
+        var version = AppInfo.Version;
         var description = asm.GetCustomAttribute<AssemblyDescriptionAttribute>()?.Description
             ?? "Standalone Windows Forms tool for IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, and targeted rollback.";
 
@@ -59,7 +59,7 @@ public sealed class AboutDialog : Form
         titleStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         titleStack.Controls.Add(new Label
         {
-            Text = $"MICRON IIS SSL Manager — Version {version} (V1.2)",
+            Text = $"MICRON IIS SSL Manager — Version {version}",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Color.FromArgb(15, 23, 42),
             AutoSize = true,
@@ -149,7 +149,7 @@ public sealed class AboutDialog : Form
         var sb = new StringBuilder();
         sb.AppendLine("APPLICATION & RUNTIME DETAILS");
         sb.AppendLine($"  Application:         MICRON IIS SSL Manager");
-        sb.AppendLine($"  Version:             {version} (V1.2 release series)");
+        sb.AppendLine($"  Version:             {version}");
         sb.AppendLine($"  Runtime:             {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"  OS / Architecture:   {Environment.OSVersion} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($"  Process Arch:        {RuntimeInformation.ProcessArchitecture}");
@@ -203,6 +203,14 @@ public sealed class AboutDialog : Form
         sb.AppendLine("    system readiness report, IIS Express/dev port filter, Web-Farm WinRM view,");
         sb.AppendLine("    and headless --audit CLI mode.");
         sb.AppendLine("  • HTML/CSV/JSON compliance export, backup health & retention pruning.");
+        sb.AppendLine();
+        sb.AppendLine("[V1.3 Release]");
+        sb.AppendLine("  • HTTPS coverage audit of every website: plain HTTP endpoints, live endpoint check,");
+        sb.AppendLine("    and aggregated Findings.");
+        sb.AppendLine("  • Change journal with a hash chain, a read-only viewer, CSV/JSON export, and");
+        sb.AppendLine("    handling for entries written before the chain existed.");
+        sb.AppendLine("  • CLI webhook notification, crash log, per-monitor DPI, and a Help topic for");
+        sb.AppendLine("    every page.");
         return sb.ToString();
     }
 
