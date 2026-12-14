@@ -66,7 +66,7 @@ public sealed class FindingsDialog : Form
         };
         _grid.KeyDown += (_, e) =>
         {
-            if (e.KeyCode != Keys.Enter) return;
+            if (e.KeyCode != Keys.Enter || _grid.CurrentRow is null) return;
             e.Handled = true;
             e.SuppressKeyPress = true;
             TriggerSelected(runRemediation: _fixButton.Visible);

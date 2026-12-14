@@ -142,7 +142,7 @@ public sealed class ChangeJournalServiceTests
             Assert.Equal("Hashed", entries[1].ChainText);
             Assert.Equal("", entries[1].PrevHash);
             Assert.Contains("1 legacy entry has no hash", message);
-            Assert.Contains("chain of 1 entry is intact", message);
+            Assert.Contains("No change detected in the chain of 1 entry", message);
         }
         finally
         {

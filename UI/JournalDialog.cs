@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using MicronIISSSLManager.Models;
 using MicronIISSSLManager.Services;
 
@@ -10,30 +9,31 @@ namespace MicronIISSSLManager.UI;
 /// </summary>
 public sealed class JournalDialog : Form
 {
-    private readonly List<JournalEntry> _entries;
     private readonly DataGridView _grid = new();
     private readonly Label _state = new();
 
     public JournalDialog()
     {
-        _entries = ChangeJournalService.Read().ToList();
+        var entries = ChangeJournalService.Read().ToList();
 
-        Text = $"Change Journal ({_entries.Count})";
+        Text = $"Change Journal ({entries.Count})";
         GridHelper.ApplyAppIcon(this);
         Width = 1120;
         Height = 640;
         MinimumSize = new Size(780, 420);
         StartPosition = FormStartPosition.CenterParent;
 
-        _state.Text = _entries.Count == 0
+        _state.Text = entries.Count == 0
             ? $"No changes recorded yet. The journal is written to {ChangeJournalService.FilePath}."
-            : $"{_entries.Count} change(s) in {ChangeJournalService.FilePath}. Each entry carries a hash of the one before it.";
+            : $"{entries.Count} change(s) in {ChangeJournalService.FilePath}.";
         var banner = GridHelper.CreateBanner(_state, shaded: true);
 
         GridHelper.Configure(_grid);
         GridHelper.AttachRowTone<JournalEntry>(_grid, entry =>
             entry.Result.Equals("Failed", StringComparison.OrdinalIgnoreCase) ? RowTone.Bad : RowTone.Normal);
-        GridHelper.Bind(_grid, _entries.OrderByDescending(e => e.Time));
+        // The file is append-only, so the last line is the newest. Reversing keeps same-second
+        // entries in the right order, which a sort by time would not.
+        GridHelper.Bind(_grid, Enumerable.Reverse(entries));
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         var export = new Button { Text = "Export…" };
@@ -51,10 +51,8 @@ public sealed class JournalDialog : Form
 
     private void VerifyChain()
     {
-        var (ok, index, message) = ChangeJournalService.Verify();
-        _state.Text = ok
-            ? message
-            : $"{message} The journal changed after it was written, or a line is missing. Review entries from {index + 1} onward.";
+        var (ok, _, message) = ChangeJournalService.Verify();
+        _state.Text = message;
         _state.ForeColor = ok ? Color.FromArgb(22, 101, 52) : Color.FromArgb(153, 27, 27);
     }
 

@@ -272,9 +272,10 @@ public static class CliAuditRunner
                 Findings = detailedFindings.Select(f => new { f.Severity, f.Category, f.Target, f.Message })
             }).GetAwaiter().GetResult();
 
+            // Do not echo the URL: it often carries a token.
             Console.WriteLine(sent
-                ? $"Notification posted to {webhook}"
-                : $"WARNING: the notification to {webhook} was not accepted.");
+                ? "Notification posted."
+                : "WARNING: the notification was not accepted.");
         }
 
         if (criticalCount > 0 || (failOnWarn && (warnCount > 0 || dueRenewals > 0)))

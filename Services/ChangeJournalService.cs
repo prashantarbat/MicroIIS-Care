@@ -93,8 +93,9 @@ public static class ChangeJournalService
     }
 
     /// <summary>
-    /// Recomputes every hash in file order. A changed line, a removed line or a reordered pair
-    /// breaks the chain at that point.
+    /// Recomputes every hash in file order. A changed line, a removed line in the middle or a
+    /// reordered pair breaks the chain at that point. A removed tail cannot be seen, because the
+    /// chain has no fixed end.
     /// </summary>
     public static (bool Ok, int Index, string Message) Verify()
     {
@@ -102,7 +103,6 @@ public static class ChangeJournalService
         var prevHash = "";
         var hashed = 0;
         var legacy = 0;
-        var chainStarted = false;
 
         for (var i = 0; i < entries.Count; i++)
         {
@@ -112,24 +112,17 @@ public static class ChangeJournalService
             // and they must come first: a hashless entry after a hashed one means a line was added.
             if (entry.IsLegacy)
             {
-                if (chainStarted)
+                if (hashed > 0)
                     return (false, i, $"Entry {i + 1} has no hash but follows a hashed entry.");
 
                 legacy++;
                 continue;
             }
 
-            if (!chainStarted)
-            {
-                if (entry.PrevHash.Length != 0)
-                    return (false, i, $"Entry {i + 1} starts the chain but points at an entry that has no hash.");
-
-                chainStarted = true;
-            }
-            else if (!string.Equals(entry.PrevHash, prevHash, StringComparison.Ordinal))
-            {
+            // The first hashed entry must start from an empty link, so a removed earlier entry
+            // shows up here as well as in the middle of the file.
+            if (!string.Equals(entry.PrevHash, prevHash, StringComparison.Ordinal))
                 return (false, i, $"Entry {i + 1} does not follow the previous entry.");
-            }
 
             if (!string.Equals(entry.Hash, ComputeHash(entry), StringComparison.OrdinalIgnoreCase))
                 return (false, i, $"Entry {i + 1} was changed after it was written.");
@@ -146,7 +139,7 @@ public static class ChangeJournalService
         var note = legacy > 0
             ? $" {legacy} legacy entr{(legacy == 1 ? "y has" : "ies have")} no hash and {(legacy == 1 ? "was" : "were")} not checked."
             : "";
-        return (true, -1, $"The chain of {hashed} entr{(hashed == 1 ? "y is" : "ies is")} intact.{note}");
+        return (true, -1, $"No change detected in the chain of {hashed} entr{(hashed == 1 ? "y" : "ies")}.{note} A removed tail is not detected.");
     }
 
     /// <summary>

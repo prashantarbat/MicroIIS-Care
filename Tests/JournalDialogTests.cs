@@ -61,7 +61,7 @@ public sealed class JournalDialogTests
             Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "The journal dialog did not build in 60 seconds.");
             Assert.Null(failure);
             Assert.Equal(2, rows);
-            Assert.Contains("intact", state, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("No change detected", state, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
