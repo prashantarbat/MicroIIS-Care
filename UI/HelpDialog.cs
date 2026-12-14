@@ -19,7 +19,8 @@ public enum HelpTopicKey
     FarmAndCli = 12,
     HttpCoverage = 13,
     Journal = 14,
-    TlsHardening = 15
+    TlsHardening = 15,
+    Baseline = 16
 }
 
 /// <summary>
@@ -666,6 +667,28 @@ public sealed class HelpDialog : Form
                     "• Export .reg… writes the target state as a registry file, for review by another administrator or for a manual import."),
                 new("Limits",
                     "This does not change IIS bindings, certificates or HSTS. It does not choose a profile per site. TLS 1.3 keys and suites are ignored on Windows Server 2019 and earlier, so an older server keeps its current TLS 1.2 behaviour. The modern list has no DHE suite; a client that needs DHE cannot connect after the change. Test one server before you apply the change to a farm.")
+            ]),
+
+        new(
+            HelpTopicKey.Baseline,
+            "17. Baseline & Drift",
+            "Save the server state as a baseline, then list what changed in bindings, TLS flags, HTTP.sys mappings and CCS settings.",
+            [
+                new("What a Baseline Holds",
+                    "Open View → Saved Baseline && Drift…. A baseline stores:\n" +
+                    "• Every HTTPS binding: site, protocol, binding information, SSL flags (SNI and CCS), certificate thumbprint and store.\n" +
+                    "• Every plain HTTP binding: site and binding information.\n" +
+                    "• Every HTTP.sys SSL mapping: key, type, certificate thumbprint and store.\n" +
+                    "• CCS settings: state, store path, identity name, and whether a share password and a private-key password are configured.\n" +
+                    "It never stores a password or a private key. The file is JSON, at %ProgramData%\\MICRON\\IIS-SSL-Manager\\baseline.json."),
+                new("Save and Compare",
+                    "• 'Save current as baseline…' asks first, then replaces the file. It changes nothing on the server.\n" +
+                    "• The page compares the baseline with the discovery data already on screen. Use Refresh IIS first when the server changed.\n" +
+                    "• Each difference is one row: Category, Target, Change (Added, Removed or Changed), Baseline value and Now value. A changed SSL flag and a changed certificate on the same binding are two rows.\n" +
+                    "• A thumbprint compares without case, so AAA111 and aaa111 are the same certificate.\n" +
+                    "• Export drift CSV… writes the rows for a ticket or an audit."),
+                new("Limits",
+                    "The baseline is one file per computer. It does not watch for changes in the background, and it does not roll anything back. It reads discovery data only, so a failed IIS read shows as a change and must be checked before you act on it. Certificate renewal changes the thumbprint, which is normal drift; confirm the new certificate before you treat it as a fault.")
             ])
     ];
 }

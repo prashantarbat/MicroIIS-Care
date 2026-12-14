@@ -237,6 +237,7 @@ public sealed partial class MainForm : Form
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify &Selected Binding", Keys.None, (_, _) => VerifySelectedBinding()));
         viewMenu.DropDownItems.Add(MakeMenuItem("&Audit TLS Protocols & Ciphers (Selected)…", Keys.None, (_, _) => AuditSelectedBindingTls()));
         viewMenu.DropDownItems.Add(MakeMenuItem("&Harden TLS (SCHANNEL)…", Keys.None, (_, _) => OpenTlsHardening()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Saved &Baseline && Drift…", Keys.None, (_, _) => OpenBaselineDrift()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Generate &CSR / Complete Certificate…", Keys.None, (_, _) => OpenCsrDialog()));
 
         // Help menu + About
@@ -261,6 +262,7 @@ public sealed partial class MainForm : Form
         workflowsSub.DropDownItems.Add(MakeMenuItem("Settings, Security && Passwords", Keys.None, (_, _) => ShowHelp(HelpTopicKey.SecurityAndSettings)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Change Journal && Audit Trail", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Journal)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("TLS Hardening (SCHANNEL)", Keys.None, (_, _) => ShowHelp(HelpTopicKey.TlsHardening)));
+        workflowsSub.DropDownItems.Add(MakeMenuItem("Baseline && Drift", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Baseline)));
         helpMenu.DropDownItems.Add(workflowsSub);
 
         helpMenu.DropDownItems.Add(MakeMenuItem("&Troubleshooting && Known Limitations", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Troubleshooting)));
@@ -687,6 +689,13 @@ public sealed partial class MainForm : Form
         if (!dlg.Changed) return;
         _status.Text = "TLS settings changed. Restart IIS or Windows, then verify TLS.";
         RefreshHealthFindings();
+    }
+
+    private void OpenBaselineDrift()
+    {
+        using var dlg = new BaselineDriftDialog(() =>
+            new BaselineCurrentState(_bindingRows, _plainHttpRows, _rawMappings, _ccsLatest));
+        dlg.ShowDialog(this);
     }
 
     private void ExportChangeJournal()
