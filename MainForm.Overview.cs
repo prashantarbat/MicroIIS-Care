@@ -313,10 +313,10 @@ public sealed partial class MainForm
             SetHealthBanner("Healthy — no urgent issues found. Review upcoming renewals and verify TLS as needed.", Color.FromArgb(22, 101, 52), Color.FromArgb(236, 253, 245), Color.FromArgb(22, 163, 74));
         }
 
+        // The queue is for work, not for inventory notes: Info rows stay in Findings only.
         var priority = _detailedFindings
-            .OrderBy(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? 0
-                : f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) ? 1
-                : 2)
+            .Where(f => !f.Severity.Equals("Info", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(f => f.Category, StringComparer.OrdinalIgnoreCase)
             .Take(25)
             .ToList();
@@ -324,9 +324,11 @@ public sealed partial class MainForm
         GridHelper.Bind(_dashboardQueue, priority);
         _dashboardQueue.Visible = priority.Count > 0;
         _dashboardQueueEmpty.Visible = _hasCompletedDiscovery && priority.Count == 0;
-        _dashboardQueueEmpty.Text = _iisDiscoveryAvailable
-            ? "No findings in the priority queue — all inspected bindings and mappings look healthy."
-            : "Discovery has not completed with IIS access yet. Click Refresh IIS or Relaunch as Administrator.";
+        _dashboardQueueEmpty.Text = !_iisDiscoveryAvailable
+            ? "Discovery has not completed with IIS access yet. Click Refresh IIS or Relaunch as Administrator."
+            : _detailedFindings.Count > 0
+                ? $"No critical or warning findings. {_detailedFindings.Count} informational item(s) are in Findings (F8)."
+                : "No findings in the priority queue — all inspected bindings and mappings look healthy.";
     }
 
     private void SetHealthBanner(string text, Color fore, Color back, Color accent)

@@ -19,4 +19,20 @@ public sealed class PlainHttpProbeServiceTests
 
         Assert.StartsWith(expected, result);
     }
+
+    [Fact]
+    public void RedirectToAnotherHostIsNotTreatedAsSafe()
+    {
+        var result = PlainHttpProbeService.Classify(301, "https://other.example.com/", "portal.example.com");
+
+        Assert.Equal("Redirects to another host (301)", result);
+    }
+
+    [Fact]
+    public void RedirectOnTheSameHostIsTreatedAsSafe()
+    {
+        var result = PlainHttpProbeService.Classify(301, "https://portal.example.com/", "portal.example.com");
+
+        Assert.Equal("Redirects to HTTPS (301)", result);
+    }
 }

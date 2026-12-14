@@ -26,7 +26,7 @@ public static class ChangeJournalService
     {
         var entry = new JournalEntry
         {
-            Time = DateTime.Now,
+            Time = DateTime.UtcNow,
             Action = action,
             Target = target,
             Detail = detail,

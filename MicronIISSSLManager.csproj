@@ -16,9 +16,9 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>MICRON-IIS-SSL-Manager</AssemblyName>
     <RootNamespace>MicronIISSSLManager</RootNamespace>
-    <Version>1.2.0</Version>
-    <AssemblyVersion>1.2.0.0</AssemblyVersion>
-    <FileVersion>1.2.0.0</FileVersion>
+    <Version>1.3.0</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
     <Product>MICRON IIS SSL Manager</Product>
     <Company>MICRON</Company>
     <Description>Standalone Windows Forms tool for local IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, certificate hygiene, and targeted rollback.</Description>

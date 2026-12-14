@@ -31,6 +31,8 @@ public sealed partial class MainForm
     private readonly Button _checkEndpoints = new() { Text = "Check endpoints" };
     private TextBox _coverageFilter = null!;
     private IReadOnlyList<PlainHttpEndpointRow> _coverageRows = Array.Empty<PlainHttpEndpointRow>();
+    private readonly Dictionary<string, (string Text, DateTime CheckedAt)> _coverageChecks =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private void BuildBindingsTab()
     {
@@ -131,6 +133,9 @@ public sealed partial class MainForm
             foreach (var row in _coverageRows)
             {
                 row.LiveCheck = await PlainHttpProbeService.CheckAsync(row.Endpoint);
+                var checkedAt = DateTime.Now;
+                row.CheckedText = checkedAt.ToString("yyyy-MM-dd HH:mm");
+                _coverageChecks[row.Endpoint] = (row.LiveCheck, checkedAt);
                 if (!row.LiveCheck.StartsWith("No answer", StringComparison.Ordinal))
                     answered++;
             }
@@ -145,6 +150,26 @@ public sealed partial class MainForm
             _checkEndpoints.Text = "Check endpoints";
             _checkEndpoints.Enabled = true;
         }
+    }
+
+    /// <summary>
+    /// Puts the last live check back on freshly read rows, so Refresh IIS does not throw away a
+    /// result the user already paid for. The checked time is shown per row.
+    /// </summary>
+    private void ReapplyCoverageChecks()
+    {
+        foreach (var row in _coverageRows)
+        {
+            if (_coverageChecks.TryGetValue(row.Endpoint, out var cached))
+            {
+                row.LiveCheck = cached.Text;
+                row.CheckedText = cached.CheckedAt.ToString("yyyy-MM-dd HH:mm");
+            }
+        }
+
+        var current = _coverageRows.Select(r => r.Endpoint).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in _coverageChecks.Keys.Where(k => !current.Contains(k)).ToList())
+            _coverageChecks.Remove(key);
     }
 
     private void OpenIisManager()
@@ -326,8 +351,19 @@ public sealed partial class MainForm
             "Assignment complete",
             [
                 "To undo this change, use Backups & Restore.",
-                "Run Verify Selected or Verify TLS (SNI) to confirm what clients are served."
+                "The certificate clients receive was probed on the live binding."
             ],
+            async () =>
+            {
+                var probe = await _tlsProbe.ProbeAsync(binding);
+                if (!probe.Succeeded)
+                    return [$"Live TLS probe failed: {probe.Error}"];
+
+                return
+                [
+                    $"Live TLS: {probe.Status} ({probe.TlsVersion}); served {probe.ServedDisplay}; host name {probe.HostNameMatch}."
+                ];
+            },
             journal: new JournalRequest("Certificate assignment", $"{binding.SiteName} ({binding.BindingInformation})"));
     }
 
@@ -378,7 +414,8 @@ public sealed partial class MainForm
             "SSL mode was not changed:",
             "SSL mode conversion failed",
             "SSL mode updated",
-            ["Backups & Rollback recorded the previous flags and certificate."]);
+            ["Backups & Rollback recorded the previous flags and certificate."],
+            journal: new JournalRequest("SSL mode change", $"{binding.SiteName} ({binding.BindingInformation})"));
     }
 
     private async void RestartSelectedSite()
@@ -700,7 +737,8 @@ public sealed partial class MainForm
             "",
             "Certificate removal failed",
             "Unused certificate removed",
-            Array.Empty<string>());
+            Array.Empty<string>(),
+            journal: new JournalRequest("Certificate removal", row.Thumbprint));
     }
 
     private void OpenCsrDialog(string initialHost = "")
@@ -751,7 +789,8 @@ public sealed partial class MainForm
             "HTTP.sys mapping was not updated:",
             "HTTP.sys sync failed",
             "HTTP.sys mapping synced",
-            ["Run Verify TLS (SNI) to confirm what clients are served."]);
+            ["Run Verify TLS (SNI) to confirm what clients are served."],
+            journal: new JournalRequest("HTTP.sys mapping sync", mapRow.Endpoint));
     }
 
     private async void DeleteSelectedOrphanMapping()
@@ -783,7 +822,8 @@ public sealed partial class MainForm
             "HTTP.sys mapping was not removed:",
             "Removal failed",
             "Orphan mapping removed",
-            Array.Empty<string>());
+            Array.Empty<string>(),
+            journal: new JournalRequest("HTTP.sys mapping removal", mapRow.Endpoint));
     }
 
 }

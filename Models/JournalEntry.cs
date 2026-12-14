@@ -6,6 +6,7 @@ namespace MicronIISSSLManager.Models;
 /// </summary>
 public sealed class JournalEntry
 {
+    /// <summary>Time of the change in UTC, so an audit on another time zone reads it the same way.</summary>
     public DateTime Time { get; init; }
 
     public string Action { get; init; } = "";
@@ -23,5 +24,5 @@ public sealed class JournalEntry
 
     public string Machine { get; init; } = "";
 
-    public string TimeText => Time.ToString("yyyy-MM-dd HH:mm:ss");
+    public string TimeText => Time.ToString("yyyy-MM-dd HH:mm:ss") + " UTC";
 }

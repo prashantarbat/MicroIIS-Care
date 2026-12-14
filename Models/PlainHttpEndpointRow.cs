@@ -36,6 +36,10 @@ public sealed class PlainHttpEndpointRow
     [DisplayName("Live check")]
     public string LiveCheck { get; set; } = "";
 
+    /// <summary>When the live check last ran for this endpoint. Results survive a refresh.</summary>
+    [DisplayName("Checked")]
+    public string CheckedText { get; set; } = "";
+
     [Browsable(false)]
     public bool SiteHasHttps { get; init; }
 

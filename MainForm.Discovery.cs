@@ -146,6 +146,7 @@ public sealed partial class MainForm
             _ccsFileBackupRows = discovery.CcsFileBackups;
             _dataWarnings = discovery.DataWarnings;
             _coverageRows = HttpsCoverageService.Describe(discovery.Bindings, discovery.PlainHttpBindings);
+            ReapplyCoverageChecks();
             RefreshHealthFindings();
             _hasCompletedDiscovery = true;
 
