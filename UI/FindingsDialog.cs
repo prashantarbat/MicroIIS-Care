@@ -11,6 +11,8 @@ public sealed class FindingsDialog : Form
     private readonly IReadOnlyList<HealthFinding> _all;
     private readonly DataGridView _grid = new();
     private readonly TextBox _filter;
+    private readonly Button _jumpButton = new() { Text = "Jump to row" };
+    private readonly Button _fixButton = new() { Text = "Quick fix selected…" };
     private readonly ComboBox _severityFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
     private readonly ComboBox _categoryFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly Action<HealthFinding, bool> _onExecuteFinding;
@@ -73,12 +75,12 @@ public sealed class FindingsDialog : Form
             Clipboard.SetText(text);
             copy.Text = "Copied";
         };
-        var jumpBtn = new Button { Text = "Jump to row" };
-        jumpBtn.Click += (_, _) => TriggerSelected(runRemediation: false);
-        var fixBtn = new Button { Text = "Quick fix selected…" };
-        fixBtn.Click += (_, _) => TriggerSelected(runRemediation: true);
+        _jumpButton.Click += (_, _) => TriggerSelected(runRemediation: false);
+        _fixButton.Click += (_, _) => TriggerSelected(runRemediation: true);
+        _grid.SelectionChanged += (_, _) => UpdateButtons();
+        _grid.CurrentCellChanged += (_, _) => UpdateButtons();
 
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, jumpBtn, fixBtn);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, _jumpButton, _fixButton);
 
         Controls.Add(_grid);
         Controls.Add(filterBar);
@@ -87,6 +89,25 @@ public sealed class FindingsDialog : Form
         CancelButton = close;
 
         ApplyFilter();
+        UpdateButtons();
+    }
+
+    /// <summary>
+    /// A quick fix needs one target: one binding, one mapping, one CCS binding or one site.
+    /// Grouped findings (for example plain HTTP across several sites) only open their tab,
+    /// so the fix button is hidden for them and the jump button names the tab instead.
+    /// </summary>
+    private static bool CanQuickFix(HealthFinding finding) =>
+        finding.ActionKind is not FindingActionKind.None and not FindingActionKind.OpenHttpCoverage &&
+        (finding.SiteName.Length > 0 || finding.BindingInformation.Length > 0 || finding.EndpointKey.Length > 0);
+
+    private void UpdateButtons()
+    {
+        var finding = _grid.CurrentRow?.DataBoundItem as HealthFinding;
+        _fixButton.Visible = finding is not null && CanQuickFix(finding);
+        _jumpButton.Text = finding?.ActionKind == FindingActionKind.OpenHttpCoverage
+            ? "Open HTTP Coverage"
+            : "Jump to row";
     }
 
     private void ApplyFilter()
