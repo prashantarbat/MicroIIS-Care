@@ -621,7 +621,7 @@ public sealed class HelpDialog : Form
                 new("Restore a web.config Backup",
                     "Select a row and click 'Restore web.config…' to list the recorded backups for that site's file. Pick one and confirm. Before the write, the backup copy is read and its SHA-256 is compared with the recorded hash. After the write, the file is read back and hashed again; a mismatch is reported and the restore is marked failed. If the file did not exist before the original change, the restore removes it instead of copying a file back. A record whose backup check failed is not restored. The result is written to the change journal. Restart the site or recycle its application pool afterwards."),
                 new("Limits",
-                    "The check runs from this computer over plain HTTP. It does not follow the redirect to test the HTTPS target. It does not add bindings, and it does not install URL Rewrite. Use 'Open IIS Manager…' or the Bindings tab to add or change bindings, then Refresh IIS.")
+                    "The check runs from this computer over plain HTTP. It does not follow the redirect to test the HTTPS target. It does not add bindings, and it does not install URL Rewrite. Use 'Open IIS Manager…' or the Bindings tab to add or change bindings, then Refresh IIS. The redirect rule matches every HTTP path, so put an exception above it for an HTTP-01 ACME challenge path if this site uses one. The write keeps the original XML declaration; a file that declares a legacy encoding is still written as UTF-8.")
             ]),
 
         new(

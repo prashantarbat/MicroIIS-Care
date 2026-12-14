@@ -53,11 +53,18 @@ if (-not (Test-Path $rewritePath)) {
     if (Get-Command choco -ErrorAction SilentlyContinue) {
         choco install urlrewrite -y --no-progress
     }
-    elseif (Get-Command winget -ErrorAction SilentlyContinue) {
-        winget install --id Microsoft.IIS.URLRewrite --silent --accept-package-agreements --accept-source-agreements
-    }
-    else {
-        throw 'URL Rewrite is missing. Install it from https://www.iis.net/downloads/microsoft/url-rewrite (or install Chocolatey) and run this script again.'
+
+    if (-not (Test-Path $rewritePath)) {
+        # Direct download: a self-hosted image may have neither Chocolatey nor winget.
+        $msi = Join-Path $env:TEMP 'rewrite_amd64_en-US.msi'
+        $url = 'https://download.microsoft.com/download/1/2/8/128E2E22-C1B9-44A4-BE2A-5859ED1D4592/rewrite_amd64_en-US.msi'
+        Write-Host "Downloading $url"
+        Invoke-WebRequest -Uri $url -OutFile $msi -UseBasicParsing
+        $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+        Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
+        if ($install.ExitCode -ne 0) {
+            throw "The URL Rewrite installer failed with exit code $($install.ExitCode)."
+        }
     }
 }
 

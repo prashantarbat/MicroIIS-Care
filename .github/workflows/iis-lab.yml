@@ -12,6 +12,9 @@ on:
       - 'Services/IisService.cs'
       - 'Services/HttpsPolicyService.cs'
       - 'Services/TlsHardeningService.cs'
+      - 'Models/HttpsPolicyModels.cs'
+      - 'UI/HttpsPolicyDialog.cs'
+      - 'UI/WebConfigRestoreDialog.cs'
       - 'Tests/Lab/**'
 
 permissions:
@@ -34,7 +37,7 @@ jobs:
 
       - name: Prepare IIS and URL Rewrite
         shell: powershell
-        run: ./Lab/Setup-IisLab.ps1
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Lab\Setup-IisLab.ps1
 
       - name: Build application
         run: dotnet build .\MicronIISSSLManager.csproj --configuration Release
@@ -63,4 +66,4 @@ jobs:
       - name: Remove lab sites and folders
         if: always()
         shell: powershell
-        run: ./Lab/Reset-IisLab.ps1
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Lab\Reset-IisLab.ps1

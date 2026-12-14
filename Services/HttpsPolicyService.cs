@@ -92,11 +92,29 @@ public sealed class HttpsPolicyService
             return new HttpsPolicyResult(false, preview.Error, "", null);
 
         var target = preview.WebConfigPath;
-        byte[]? original = preview.FileExists ? File.ReadAllBytes(target) : null;
+        byte[]? original = null;
         WebConfigBackupRecord? backup = null;
+        var written = false;
 
         try
         {
+            // The operator reviewed this text. Refuse the write when the file changed since then,
+            // so a second editor's change is not lost.
+            if (preview.FileExists)
+            {
+                if (!File.Exists(target) ||
+                    !string.Equals(File.ReadAllText(target), preview.OriginalText, StringComparison.Ordinal))
+                    return new HttpsPolicyResult(false,
+                        $"{target} changed after the preview. Open the preview again and retry. Nothing was written.", "", null);
+
+                original = File.ReadAllBytes(target);
+            }
+            else if (File.Exists(target))
+            {
+                return new HttpsPolicyResult(false,
+                    $"{target} was created after the preview. Open the preview again and retry. Nothing was written.", "", null);
+            }
+
             backup = CreateBackup(preview, original, backupFolder);
             if (!backup.ReadBackOk)
                 return new HttpsPolicyResult(
@@ -110,6 +128,7 @@ public sealed class HttpsPolicyService
             {
                 File.WriteAllText(temporary, preview.UpdatedText, Utf8NoBom);
                 File.Move(temporary, target, overwrite: true);
+                written = true;
             }
             finally
             {
@@ -134,9 +153,10 @@ public sealed class HttpsPolicyService
                 $"Updated {target}. Backup: {backup.BackupPath}. Restart the site or recycle its application pool to load the change.",
                 backup);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Restore(target, original);
+            if (written)
+                Restore(target, original);
             return new HttpsPolicyResult(false, ex.Message, "", backup);
         }
     }
@@ -203,9 +223,7 @@ public sealed class HttpsPolicyService
                 if (File.Exists(target))
                     File.Delete(target);
 
-                return File.Exists(target)
-                    ? new WebConfigRestoreResult(false, $"The file was created by the change, but {target} is still present.", "")
-                    : new WebConfigRestoreResult(true, "", $"Removed {target}, which did not exist before the change.");
+                return new WebConfigRestoreResult(true, "", $"Removed {target}, which did not exist before the change.");
             }
 
             if (record.BackupPath.Length == 0 || !File.Exists(record.BackupPath))
@@ -296,6 +314,8 @@ public sealed class HttpsPolicyService
         }
         catch
         {
+            if (File.Exists(jsonPath))
+                File.Delete(jsonPath);
             if (copyPath.Length > 0 && File.Exists(copyPath))
                 File.Delete(copyPath);
             throw;
@@ -405,7 +425,11 @@ public sealed class HttpsPolicyService
                     new XAttribute("redirectType", "Permanent"))));
         }
 
-        return document.ToString();
+        // XDocument.ToString() omits the XML declaration, so put it back when the file had one.
+        var body = document.ToString();
+        return document.Declaration is null
+            ? body
+            : document.Declaration + Environment.NewLine + body;
     }
 
     private static XElement Add(XElement parent, string name)

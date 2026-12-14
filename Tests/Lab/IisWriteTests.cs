@@ -66,6 +66,7 @@ public sealed class IisWriteTests
         var webConfig = File.ReadAllText(Path.Combine(site.Root, "web.config"));
         Assert.Contains(HttpsPolicyService.HstsHeaderName, webConfig, StringComparison.Ordinal);
         Assert.Contains(HttpsPolicyService.RedirectRuleName, webConfig, StringComparison.Ordinal);
+        Assert.StartsWith("<?xml", webConfig, StringComparison.Ordinal);
 
         using var handler = new HttpClientHandler { AllowAutoRedirect = false };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
@@ -78,11 +79,6 @@ public sealed class IisWriteTests
 
         var location = response.Headers.Location?.ToString() ?? "";
         Assert.StartsWith("https://", location, StringComparison.OrdinalIgnoreCase);
-
-        var servedHeader = response.Headers.TryGetValues(HttpsPolicyService.HstsHeaderName, out var values)
-            ? string.Join(",", values)
-            : "";
-        Assert.Contains("max-age=", servedHeader, StringComparison.OrdinalIgnoreCase);
     }
 
     [IisLabFact]

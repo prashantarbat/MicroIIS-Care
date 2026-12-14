@@ -164,6 +164,53 @@ public sealed class HttpsPolicyServiceTests
     }
 
     [Fact]
+    public void XmlDeclarationIsKept()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.WebConfig, """
+            <?xml version="1.0" encoding="utf-8"?>
+            <configuration><system.webServer /></configuration>
+            """);
+
+        var preview = new HttpsPolicyService().Inspect("Portal", folder.Site, Both);
+
+        Assert.StartsWith("<?xml version=\"1.0\" encoding=\"utf-8\"?>", preview.UpdatedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ApplyRefusesAFileChangedAfterThePreview()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.WebConfig, "<configuration><system.webServer /></configuration>");
+        var service = new HttpsPolicyService();
+        var preview = service.Inspect("Portal", folder.Site, Both);
+
+        const string edited = "<configuration><system.webServer><httpProtocol /></system.webServer></configuration>";
+        File.WriteAllText(folder.WebConfig, edited);
+
+        var result = service.Apply(preview, Both, folder.Backups);
+
+        Assert.False(result.Ok);
+        Assert.Contains("changed after the preview", result.Error, StringComparison.Ordinal);
+        Assert.Equal(edited, File.ReadAllText(folder.WebConfig));
+        Assert.Null(result.Backup);
+    }
+
+    [Fact]
+    public void ApplyRefusesAFileCreatedAfterAnEmptyPreview()
+    {
+        using var folder = new TempFolder();
+        var service = new HttpsPolicyService();
+        var preview = service.Inspect("Portal", folder.Site, Both);
+        File.WriteAllText(folder.WebConfig, "<configuration />");
+
+        var result = service.Apply(preview, Both, folder.Backups);
+
+        Assert.False(result.Ok);
+        Assert.Contains("created after the preview", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RestorePutsTheOriginalFileBackAndReadsItBack()
     {
         using var folder = new TempFolder();

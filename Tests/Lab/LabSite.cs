@@ -39,6 +39,12 @@ internal sealed class LabSite : IDisposable
 
         try
         {
+            // Start the shared application pool too; a stopped pool serves 503, not the rewrite rule.
+            var poolName = site.Applications["/"].ApplicationPoolName;
+            var pool = manager.ApplicationPools[poolName];
+            if (pool is not null && pool.State != ObjectState.Started)
+                pool.Start();
+
             site.Start();
         }
         catch
