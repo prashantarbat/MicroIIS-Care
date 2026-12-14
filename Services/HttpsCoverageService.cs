@@ -11,6 +11,14 @@ public static class HttpsCoverageService
 {
     private const int MaxListedEndpoints = 4;
 
+    /// <summary>
+    /// Most sites that get their own finding. IIS sites with both HTTP and HTTPS are common, so
+    /// those are aggregated into one finding instead of one row per site.
+    /// </summary>
+    public const int MaxDetailedSites = 5;
+
+    private const int MaxListedSites = 3;
+
     public static IReadOnlyList<PlainHttpEndpointRow> Describe(
         IReadOnlyList<BindingRecord> httpsBindings,
         IReadOnlyList<PlainHttpBinding> httpBindings)
@@ -42,42 +50,94 @@ public static class HttpsCoverageService
         var rows = Describe(httpsBindings, httpBindings);
         var findings = new List<HealthFinding>();
 
-        foreach (var site in rows
-                     .GroupBy(r => r.SiteName, StringComparer.OrdinalIgnoreCase)
-                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        var sites = rows
+            .GroupBy(r => r.SiteName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new SiteCoverage(
+                g.Key,
+                g.First().SiteHasHttps,
+                g.All(r => r.IsLoopback),
+                g.Select(r => r.Endpoint).Distinct(StringComparer.OrdinalIgnoreCase).ToList()))
+            .Where(s => s.Endpoints.Count > 0)
+            .ToList();
+
+        var withoutHttps = sites.Where(s => !s.HasHttps && !s.LoopbackOnly).ToList();
+        var loopbackOnly = sites.Where(s => s.LoopbackOnly).ToList();
+        var mixed = sites.Where(s => s.HasHttps && !s.LoopbackOnly).ToList();
+
+        // A site with no HTTPS at all is a real exposure, so it keeps its own finding, up to a cap.
+        foreach (var site in withoutHttps.Take(MaxDetailedSites))
         {
-            var endpoints = site
-                .Select(r => r.Endpoint)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            if (endpoints.Count == 0)
-                continue;
-
-            var hasHttps = site.First().SiteHasHttps;
-            var loopbackOnly = site.All(r => r.IsLoopback);
-
-            var listed = string.Join(", ", endpoints.Take(MaxListedEndpoints));
-            if (endpoints.Count > MaxListedEndpoints)
-                listed += $" (+{endpoints.Count - MaxListedEndpoints} more)";
-
-            var message = hasHttps
-                ? $"Site '{site.Key}' serves plain HTTP on {listed} as well as HTTPS. Redirect these endpoints to HTTPS or remove them."
-                : $"Site '{site.Key}' has no HTTPS binding and serves plain HTTP on {listed}. Add an HTTPS binding, then redirect HTTP to HTTPS.";
+            var listed = string.Join(", ", site.Endpoints.Take(MaxListedEndpoints));
+            if (site.Endpoints.Count > MaxListedEndpoints)
+                listed += $" (+{site.Endpoints.Count - MaxListedEndpoints} more)";
 
             findings.Add(new HealthFinding
             {
-                // Loopback endpoints are usually local development sites, so they are reported but not ranked as risk.
-                Severity = loopbackOnly ? "Info" : "Warning",
-                Category = hasHttps ? "Plain HTTP endpoint" : "No HTTPS binding",
-                Target = site.Key,
-                Message = message,
+                Severity = "Warning",
+                Category = "No HTTPS binding",
+                Target = site.Name,
+                Message = $"Site '{site.Name}' has no HTTPS binding and serves plain HTTP on {listed}. Add an HTTPS binding, then redirect HTTP to HTTPS.",
                 ActionLabel = "Show plain HTTP endpoints",
                 ActionKind = FindingActionKind.OpenHttpCoverage,
-                SiteName = site.Key
+                SiteName = site.Name
             });
         }
 
+        if (withoutHttps.Count > MaxDetailedSites)
+        {
+            var rest = withoutHttps.Skip(MaxDetailedSites).ToList();
+            findings.Add(Aggregate(
+                "No HTTPS binding",
+                "Warning",
+                $"{rest.Count} more website(s) have no HTTPS binding: {ListSites(rest)}. The HTTP Coverage tab lists every endpoint.",
+                "More websites without HTTPS"));
+        }
+
+        // A port 80 binding next to HTTPS is the normal case, so one finding covers them all.
+        if (mixed.Count > 0)
+        {
+            findings.Add(Aggregate(
+                "Plain HTTP alongside HTTPS",
+                "Warning",
+                $"{mixed.Count} website(s) also serve plain HTTP next to HTTPS: {ListSites(mixed)}. " +
+                "Run Check endpoints on the HTTP Coverage tab to see which of them redirect to HTTPS.",
+                "Multiple websites"));
+        }
+
+        if (loopbackOnly.Count > 0)
+        {
+            findings.Add(Aggregate(
+                "Loopback HTTP endpoint",
+                "Info",
+                $"{loopbackOnly.Count} website(s) serve plain HTTP on a loopback address only: {ListSites(loopbackOnly)}. " +
+                "No action is needed unless another computer must reach them.",
+                "Loopback websites"));
+        }
+
         return findings;
+    }
+
+    private sealed record SiteCoverage(
+        string Name,
+        bool HasHttps,
+        bool LoopbackOnly,
+        IReadOnlyList<string> Endpoints);
+
+    private static HealthFinding Aggregate(string category, string severity, string message, string target) => new()
+    {
+        Severity = severity,
+        Category = category,
+        Target = target,
+        Message = message,
+        ActionLabel = "Open HTTP Coverage",
+        ActionKind = FindingActionKind.OpenHttpCoverage
+    };
+
+    private static string ListSites(IReadOnlyList<SiteCoverage> sites)
+    {
+        var listed = string.Join(", ", sites.Take(MaxListedSites).Select(s => s.Name));
+        return sites.Count > MaxListedSites ? $"{listed} (+{sites.Count - MaxListedSites} more)" : listed;
     }
 
     /// <summary>One-line description of the HTTP Coverage tab content, shown above its grid.</summary>

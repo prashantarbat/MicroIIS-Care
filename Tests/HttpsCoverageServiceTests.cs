@@ -49,9 +49,10 @@ public sealed class HttpsCoverageServiceTests
 
         var finding = Assert.Single(findings);
         Assert.Equal("Warning", finding.Severity);
-        Assert.Equal("Plain HTTP endpoint", finding.Category);
-        Assert.Contains("http://portal.example.com:80", finding.Message);
-        Assert.Contains("http://www.example.com:80", finding.Message);
+        Assert.Equal("Plain HTTP alongside HTTPS", finding.Category);
+        Assert.Contains("1 website(s)", finding.Message);
+        Assert.Contains("Portal", finding.Message);
+        Assert.Equal(FindingActionKind.OpenHttpCoverage, finding.ActionKind);
     }
 
     [Fact]
@@ -75,8 +76,8 @@ public sealed class HttpsCoverageServiceTests
 
         var finding = Assert.Single(findings);
         Assert.Equal("Info", finding.Severity);
-        Assert.Contains("http://localhost:8080", finding.Message);
-        Assert.Contains("http://127.0.0.1:8081", finding.Message);
+        Assert.Equal("Loopback HTTP endpoint", finding.Category);
+        Assert.Contains("Dev", finding.Message);
     }
 
     [Fact]
@@ -129,6 +130,36 @@ public sealed class HttpsCoverageServiceTests
         var summary = HttpsCoverageService.Summarize(Array.Empty<PlainHttpEndpointRow>());
 
         Assert.Contains("No plain HTTP endpoints found", summary);
+    }
+
+    [Fact]
+    public void ManySitesWithHttpNextToHttpsProduceOneAggregateFinding()
+    {
+        var https = Enumerable.Range(1, 40).Select(i => Https($"Site{i}", $"site{i}.example.com")).ToList();
+        var http = Enumerable.Range(1, 40).Select(i => Http($"Site{i}", $"site{i}.example.com")).ToList();
+
+        var findings = HttpsCoverageService.Analyze(https, http);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("Warning", finding.Severity);
+        Assert.Equal("Plain HTTP alongside HTTPS", finding.Category);
+        Assert.Contains("40 website(s)", finding.Message);
+        Assert.Contains("(+37 more)", finding.Message);
+        Assert.Equal("", finding.SiteName);
+    }
+
+    [Fact]
+    public void SitesWithoutHttpsAreDetailedOnlyUpToTheCap()
+    {
+        var http = Enumerable.Range(1, 8).Select(i => Http($"Site{i}", $"site{i}.example.com")).ToList();
+
+        var findings = HttpsCoverageService.Analyze(Array.Empty<BindingRecord>(), http);
+
+        Assert.Equal(HttpsCoverageService.MaxDetailedSites + 1, findings.Count);
+        Assert.Equal(HttpsCoverageService.MaxDetailedSites, findings.Count(f => f.SiteName.Length > 0));
+        var remainder = Assert.Single(findings, f => f.SiteName.Length == 0);
+        Assert.Equal("Warning", remainder.Severity);
+        Assert.Contains("3 more website(s)", remainder.Message);
     }
 
     [Fact]
