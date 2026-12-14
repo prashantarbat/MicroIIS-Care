@@ -505,6 +505,16 @@ public sealed partial class MainForm
             : new List<HealthFinding>();
         if (_iisDiscoveryAvailable)
             combined.AddRange(HttpsCoverageService.Analyze(_coverageRows));
+
+        try
+        {
+            if (TlsHardeningService.Audit(new WindowsRegistryStore()) is { } hardening)
+                combined.Add(hardening);
+        }
+        catch (Exception)
+        {
+            // A locked-down policy can block the registry read; the rest of the audit still runs.
+        }
         foreach (var pf in _protocolFindings.Values)
             combined.Add(pf);
         foreach (var warning in _dataWarnings)
@@ -575,6 +585,10 @@ public sealed partial class MainForm
                 _tabs.SelectedTab = _coverageTab;
                 SelectRow(_plainHttpGrid, (PlainHttpEndpointRow r) =>
                     string.Equals(r.SiteName, finding.SiteName, StringComparison.OrdinalIgnoreCase));
+                break;
+
+            case FindingActionKind.HardenTls:
+                OpenTlsHardening();
                 break;
 
             case FindingActionKind.ConfigureCcs:

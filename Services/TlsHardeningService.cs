@@ -101,6 +101,79 @@ public static class TlsHardeningService
         return changes;
     }
 
+    /// <summary>
+    /// Reports a machine that SCHANNEL policy does not harden. A missing value counts as not turned
+    /// off, because the Windows default applies and this profile exists to replace that default.
+    /// </summary>
+    public static HealthFinding? Audit(IRegistryStore store)
+    {
+        var protocols = new List<string>();
+        var critical = false;
+
+        foreach (var protocol in new[] { "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1" })
+        {
+            var path = $@"{Schannel}\Protocols\{protocol}\Server";
+            var enabled = Dword(store, path, "Enabled");
+            var disabledByDefault = Dword(store, path, "DisabledByDefault");
+            if (enabled == 0 || disabledByDefault == 1)
+                continue;
+
+            protocols.Add(protocol);
+            if (protocol is "SSL 2.0" or "SSL 3.0" && enabled == 1)
+                critical = true;
+        }
+
+        var weak = new List<string>();
+        foreach (var (key, label) in new[]
+                 {
+                     ("RC4 128/128", "RC4"), ("RC4 64/128", "RC4 64/128"),
+                     ("RC4 56/128", "RC4 56/128"), ("RC4 40/128", "RC4 40/128"),
+                     ("RC2 128/128", "RC2 128/128"), ("RC2 56/128", "RC2 56/128"),
+                     ("RC2 40/128", "RC2 40/128"), ("Triple DES 168", "3DES"),
+                     ("DES 56/56", "DES"), ("NULL", "NULL")
+                 })
+        {
+            var enabled = Dword(store, $@"{Schannel}\Ciphers\{key}", "Enabled");
+            if (enabled == 0)
+                continue;
+
+            weak.Add(label);
+            if (enabled == 1)
+                critical = true;
+        }
+
+        var md5 = Dword(store, $@"{Schannel}\Hashes\MD5", "Enabled");
+        if (md5 != 0)
+        {
+            weak.Add("MD5");
+            if (md5 == 1)
+                critical = true;
+        }
+
+        if (protocols.Count == 0 && weak.Count == 0)
+            return null;
+
+        var reasons = new List<string>();
+        if (protocols.Count > 0)
+            reasons.Add("protocols " + string.Join(", ", protocols));
+        if (weak.Count > 0)
+            reasons.Add("weak algorithms " + string.Join(", ", weak));
+
+        return new HealthFinding
+        {
+            Severity = critical ? "Critical" : "Warning",
+            Category = "TLS hardening",
+            Target = "SCHANNEL (machine-wide)",
+            Message = $"SCHANNEL policy does not turn off {string.Join(" and ", reasons)}. Windows may still allow them. " +
+                      "Apply the modern TLS profile, then restart IIS or Windows.",
+            ActionLabel = "Open TLS Hardening",
+            ActionKind = FindingActionKind.HardenTls
+        };
+    }
+
+    private static int? Dword(IRegistryStore store, string path, string name) =>
+        store.GetValue(path, name) is { } value ? Convert.ToInt32(value, CultureInfo.InvariantCulture) : null;
+
     /// <summary>How the current value reads in the preview grid.</summary>
     public static string CurrentText(TlsHardeningChange change, IRegistryStore store)
     {

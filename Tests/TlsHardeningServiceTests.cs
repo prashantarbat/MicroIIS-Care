@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using MicronIISSSLManager.Models;
 using MicronIISSSLManager.Services;
 using Xunit;
 
@@ -86,6 +87,54 @@ public sealed class TlsHardeningServiceTests
         Assert.Equal(changes.Count, restored);
         Assert.Equal(1, Convert.ToInt32(store.GetValue(ssl2.Path, ssl2.Name)));
         Assert.Null(store.GetValue(changes.First(c => c.Label == "TLS 1.3 (server) enabled").Path, "Enabled"));
+    }
+
+    [Fact]
+    public void AuditFlagsAMachineWithoutSchannelPolicy()
+    {
+        var finding = TlsHardeningService.Audit(new MemoryRegistryStore());
+
+        Assert.NotNull(finding);
+        Assert.Equal("Warning", finding.Severity);
+        Assert.Equal(FindingActionKind.HardenTls, finding.ActionKind);
+        Assert.Contains("SSL 3.0", finding.Message, StringComparison.Ordinal);
+        Assert.Contains("3DES", finding.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AuditIsQuietAfterTheModernProfile()
+    {
+        var store = new MemoryRegistryStore();
+        TlsHardeningService.Apply(TlsHardeningService.ModernProfile(), store);
+
+        Assert.Null(TlsHardeningService.Audit(store));
+    }
+
+    [Fact]
+    public void AuditRaisesCriticalWhenSsl3IsExplicitlyOn()
+    {
+        var store = new MemoryRegistryStore();
+        const string ssl3 = @"SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server";
+        store.SetValue(ssl3, "Enabled", 1, RegistryValueKind.DWord);
+        store.SetValue(ssl3, "DisabledByDefault", 0, RegistryValueKind.DWord);
+
+        var finding = TlsHardeningService.Audit(store);
+
+        Assert.NotNull(finding);
+        Assert.Equal("Critical", finding.Severity);
+    }
+
+    [Fact]
+    public void AuditDropsACipherThatIsExplicitlyOff()
+    {
+        var store = new MemoryRegistryStore();
+        const string des = @"SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\Triple DES 168";
+        store.SetValue(des, "Enabled", 0, RegistryValueKind.DWord);
+
+        var finding = TlsHardeningService.Audit(store);
+
+        Assert.NotNull(finding);
+        Assert.DoesNotContain("3DES", finding.Message, StringComparison.Ordinal);
     }
 
     [Fact]

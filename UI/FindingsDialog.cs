@@ -105,16 +105,19 @@ public sealed class FindingsDialog : Form
     /// so the fix button is hidden for them and the jump button names the tab instead.
     /// </summary>
     private static bool CanQuickFix(HealthFinding finding) =>
-        finding.ActionKind is not FindingActionKind.None and not FindingActionKind.OpenHttpCoverage &&
+        finding.ActionKind is not (FindingActionKind.None or FindingActionKind.OpenHttpCoverage or FindingActionKind.HardenTls) &&
         (finding.SiteName.Length > 0 || finding.BindingInformation.Length > 0 || finding.EndpointKey.Length > 0);
 
     private void UpdateButtons()
     {
         var finding = _grid.CurrentRow?.DataBoundItem as HealthFinding;
         _fixButton.Visible = finding is not null && CanQuickFix(finding);
-        _jumpButton.Text = finding?.ActionKind == FindingActionKind.OpenHttpCoverage
-            ? "Open HTTP Coverage"
-            : "Jump to row";
+        _jumpButton.Text = finding?.ActionKind switch
+        {
+            FindingActionKind.OpenHttpCoverage => "Open HTTP Coverage",
+            FindingActionKind.HardenTls => "Open TLS Hardening",
+            _ => "Jump to row"
+        };
     }
 
     private void ApplyFilter()

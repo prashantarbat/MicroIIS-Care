@@ -645,7 +645,8 @@ public sealed class HelpDialog : Form
                     "• RC4, RC2, 3DES (written as both 'Triple DES 168' and its older name 'Triple DES 168/168'), DES and NULL ciphers: off.\n" +
                     "• MD5 hash: off.\n" +
                     "• Cipher suite order: TLS 1.3 suites first, then ECDHE with AES-GCM only. No CBC, no DHE and no static RSA key exchange.\n" +
-                    "This closes DROWN (SSL 2.0), POODLE (SSL 3.0), FREAK and Logjam (export suites and TLS 1.0/1.1), and BEAST (TLS 1.0 and CBC suites)."),
+                    "This closes DROWN (SSL 2.0), POODLE (SSL 3.0), FREAK and Logjam (export suites and TLS 1.0/1.1), and BEAST (TLS 1.0 and CBC suites).\n" +
+                    "When SCHANNEL policy does not turn these off, Overview and the CLI audit show a TLS hardening finding. That finding opens this page."),
                 new("Before You Apply",
                     "• The change is machine-wide. Every site and every other program on this server uses the same SCHANNEL settings.\n" +
                     "• Apply needs administrator rights. The button is disabled until the app runs elevated.\n" +

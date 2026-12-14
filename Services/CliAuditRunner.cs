@@ -138,6 +138,8 @@ public static class CliAuditRunner
 
         var detailedFindings = IisService.AnalyzeDetailedHealth(bindings, httpSys, ccs, ccsRows).ToList();
         detailedFindings.AddRange(HttpsCoverageService.Analyze(bindings, plainHttp));
+        if (TlsHardeningService.Audit(new WindowsRegistryStore()) is { } hardeningFinding)
+            detailedFindings.Add(hardeningFinding);
         detailedFindings.AddRange(dataWarnings.Select(warning => new HealthFinding
         {
             Severity = "Warning",
