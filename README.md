@@ -134,7 +134,7 @@ The runner needs:
 Run without opening the desktop UI for automated daily audits:
 
 ```powershell
-MICRON-IIS-SSL-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json --fail-on-warn
+MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json --fail-on-warn
 ```
 
 - `--audit`: Runs IIS, HTTP.sys, CCS, Renewal, and Findings discovery headless.

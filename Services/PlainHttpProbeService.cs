@@ -25,13 +25,13 @@ public static class PlainHttpProbeService
             var host = Uri.TryCreate(endpoint, UriKind.Absolute, out var requestUri) ? requestUri.Host : "";
 
             using var head = new HttpRequestMessage(HttpMethod.Head, endpoint);
-            head.Headers.UserAgent.ParseAdd("MICRON-IIS-SSL-Manager");
+            head.Headers.UserAgent.ParseAdd($"MICRO-ISS-Manager/{AppInfo.Version}");
             using var response = await Client.SendAsync(head, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
             if (response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
             {
                 using var get = new HttpRequestMessage(HttpMethod.Get, endpoint);
-                get.Headers.UserAgent.ParseAdd("MICRON-IIS-SSL-Manager");
+                get.Headers.UserAgent.ParseAdd($"MICRO-ISS-Manager/{AppInfo.Version}");
                 using var getResponse = await Client.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 return Classify((int)getResponse.StatusCode, getResponse.Headers.Location?.ToString() ?? "", host);
             }

@@ -1,6 +1,6 @@
 # Publish & Authenticode Signing Guide
 
-This guide explains how `MICRON-IIS-SSL-Manager.exe` is published as a single-file executable, why signing requires a valid enterprise Code Signing certificate with a readable private key, and how to sign the binary before deploying to production IIS servers.
+This guide explains how `MICRO-ISS-Manager.exe` is published as a single-file executable, why signing requires a valid enterprise Code Signing certificate with a readable private key, and how to sign the binary before deploying to production IIS servers.
 
 ---
 
@@ -14,7 +14,7 @@ This guide explains how `MICRON-IIS-SSL-Manager.exe` is published as a single-fi
 Running `.\Scripts\Publish-And-Sign.ps1` without signing flags produces a ready-to-run binary at:
 
 ```text
-publish\MICRON-IIS-SSL-Manager.exe
+publish\MICRO-ISS-Manager.exe
 ```
 
 ---
@@ -81,7 +81,7 @@ By default, `Publish-And-Sign.ps1` requests an RFC 3161 timestamp (`http://times
 After signing completes, `Publish-And-Sign.ps1` verifies the executable automatically, or you can verify manually anytime:
 
 ```powershell
-Get-AuthenticodeSignature .\publish\MICRON-IIS-SSL-Manager.exe | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+Get-AuthenticodeSignature .\publish\MICRO-ISS-Manager.exe | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
 ```
 
 A production-ready binary reports `Status : Valid`.

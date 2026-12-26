@@ -24,7 +24,7 @@ public sealed partial class MsrcPatchFeedClient : IPatchFeedClient
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-        client.DefaultRequestHeaders.UserAgent.ParseAdd($"MICRON-IIS-SSL-Manager/{AppInfo.Version}");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"MICRO-ISS-Manager/{AppInfo.Version}");
         return client;
     }
 
