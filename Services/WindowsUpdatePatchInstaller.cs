@@ -24,6 +24,11 @@ public sealed record PatchInstallResult(
     IReadOnlyList<string> InstalledTitles,
     string Error);
 
+public sealed record PatchInstallProgress(
+    string Message,
+    int? Percent = null,
+    bool IsDeterminate = false);
+
 public sealed record WindowsUpdateHistoryEntry(
     DateTime DateLocal,
     string Title,
@@ -38,6 +43,13 @@ internal interface IWindowsUpdateSession
     (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
         IReadOnlyList<WindowsUpdateCandidate> candidates,
         IProgress<string>? progress);
+    (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+        IReadOnlyList<WindowsUpdateCandidate> candidates,
+        IProgress<PatchInstallProgress>? progress,
+        CancellationToken cancellationToken) =>
+        DownloadAndInstall(
+            candidates,
+            progress is null ? null : new Progress<string>(msg => progress.Report(new PatchInstallProgress(msg))));
     IReadOnlyList<WindowsUpdateHistoryEntry> QueryHistory(int maxEntries) => Array.Empty<WindowsUpdateHistoryEntry>();
 }
 
@@ -114,10 +126,21 @@ public sealed partial class WindowsUpdatePatchInstaller
         return $"https://www.catalog.update.microsoft.com/Search.aspx?q={Uri.EscapeDataString(query)}";
     }
 
-    public async Task<PatchInstallResult> ScanAndInstallAsync(
+    public Task<PatchInstallResult> ScanAndInstallAsync(
         IReadOnlyList<string> targetKbs,
         bool forceAllPendingSecurityUpdates,
         IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        ScanAndInstallAsync(
+            targetKbs,
+            forceAllPendingSecurityUpdates,
+            progress is null ? null : new Progress<PatchInstallProgress>(p => progress.Report(p.Message)),
+            cancellationToken);
+
+    public async Task<PatchInstallResult> ScanAndInstallAsync(
+        IReadOnlyList<string> targetKbs,
+        bool forceAllPendingSecurityUpdates,
+        IProgress<PatchInstallProgress>? progress,
         CancellationToken cancellationToken = default)
     {
         if (!_isAdmin())
@@ -138,7 +161,7 @@ public sealed partial class WindowsUpdatePatchInstaller
             return await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report("Scanning Windows Update for pending updates…");
+                progress?.Report(new PatchInstallProgress("Scanning Windows Update for pending updates…"));
 
                 var pending = _session.SearchPendingUpdates();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -194,11 +217,27 @@ public sealed partial class WindowsUpdatePatchInstaller
                     }
 
                     var candidate = matched[idx];
-                    progress?.Report($"Installing update {idx + 1} of {matched.Count}: {candidate.Title}…");
+                    progress?.Report(new PatchInstallProgress($"Preparing update {idx + 1} of {matched.Count}: {candidate.Title}…", 0, false));
 
-                    var (resultCode, rebootRequired, installError) = _session.DownloadAndInstall([candidate], progress);
+                    var (resultCode, rebootRequired, installError) = _session.DownloadAndInstall([candidate], progress, cancellationToken);
                     anyReboot |= rebootRequired;
                     lastResultCode = resultCode;
+
+                    if (resultCode == 5)
+                    {
+                        var cancelMsg = installedTitles.Count > 0
+                            ? $"Cancelled after installing {installedTitles.Count} of {matched.Count} update(s)."
+                            : "Update installation was cancelled.";
+                        return new PatchInstallResult(
+                            installedTitles.Count > 0,
+                            anyReboot,
+                            pending.Count,
+                            matched.Count,
+                            installedTitles.Count,
+                            cancelMsg,
+                            installedTitles,
+                            installedTitles.Count > 0 ? "" : "Cancelled.");
+                    }
 
                     if (!string.IsNullOrEmpty(installError))
                     {
@@ -507,33 +546,203 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
 
     public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
         IReadOnlyList<WindowsUpdateCandidate> candidates,
-        IProgress<string>? progress)
+        IProgress<string>? progress) =>
+        DownloadAndInstall(
+            candidates,
+            progress is null ? null : new Progress<PatchInstallProgress>(p => progress.Report(p.Message)),
+            CancellationToken.None);
+
+    public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+        IReadOnlyList<WindowsUpdateCandidate> candidates,
+        IProgress<PatchInstallProgress>? progress,
+        CancellationToken cancellationToken)
     {
         var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session")!;
         var session = Activator.CreateInstance(sessionType)!;
         var collType = Type.GetTypeFromProgID("Microsoft.Update.UpdateColl")
                        ?? throw new InvalidOperationException("Microsoft.Update.UpdateColl is unavailable.");
         var collection = Activator.CreateInstance(collType)!;
+        var toDownload = Activator.CreateInstance(collType)!;
+        var downloadCount = 0;
 
         foreach (var candidate in candidates)
         {
             if (!candidate.EulaAccepted)
                 Invoke(candidate.ComUpdateObject, "AcceptEula");
             Invoke(collection, "Add", candidate.ComUpdateObject);
+
+            var alreadyDownloaded = false;
+            try { alreadyDownloaded = Convert.ToBoolean(GetProp(candidate.ComUpdateObject, "IsDownloaded")); } catch { }
+            if (!alreadyDownloaded)
+            {
+                Invoke(toDownload, "Add", candidate.ComUpdateObject);
+                downloadCount++;
+            }
         }
 
-        progress?.Report($"Downloading {candidates.Count} update(s)…");
-        var downloader = Invoke(session, "CreateUpdateDownloader");
-        SetProp(downloader, "Updates", collection);
-        var downloadResult = Invoke(downloader, "Download");
-        var downloadCode = Convert.ToInt32(GetProp(downloadResult, "ResultCode"));
-        if (downloadCode is not (2 or 3))
-            return (downloadCode, false, $"Update download failed (result code {downloadCode}).");
+        if (downloadCount > 0)
+        {
+            var (dlCode, dlErr) = RunDownloadWithProgress(session, toDownload, downloadCount, progress, cancellationToken);
+            if (cancellationToken.IsCancellationRequested || dlCode == 5)
+                return (5, false, "Cancelled.");
+            if (dlCode is not (2 or 3))
+                return (dlCode, false, dlErr.Length > 0 ? dlErr : $"Update download failed (result code {dlCode}).");
+        }
+        else
+        {
+            progress?.Report(new PatchInstallProgress("Update already cached locally — preparing Windows Servicing install…", 0, false));
+        }
 
-        progress?.Report($"Installing {candidates.Count} update(s) (this may take a few minutes)…");
         var installer = Invoke(session, "CreateUpdateInstaller");
+        try
+        {
+            if (Convert.ToBoolean(GetProp(installer, "RebootRequiredBeforeInstallation")))
+            {
+                return (4, true,
+                    "Windows already requires a restart before installing additional updates. Restart this server first, then run IIS security check again.");
+            }
+        }
+        catch
+        {
+            // Optional WUA COM property.
+        }
+
+        var busyWaitSw = Stopwatch.StartNew();
+        while (TryGetBoolProp(installer, "IsBusy"))
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return (5, false, "Cancelled.");
+            progress?.Report(new PatchInstallProgress(
+                $"Waiting for another background Windows Update task to finish ({busyWaitSw.Elapsed:mm\\:ss})…",
+                null,
+                false));
+            Thread.Sleep(1000);
+        }
+
         SetProp(installer, "Updates", collection);
-        var installResult = Invoke(installer, "Install");
+        return RunInstallWithProgress(installer, candidates.Count, progress, cancellationToken);
+    }
+
+    private static (int ResultCode, string Error) RunDownloadWithProgress(
+        object session,
+        object toDownload,
+        int count,
+        IProgress<PatchInstallProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var downloader = Invoke(session, "CreateUpdateDownloader");
+        SetProp(downloader, "Updates", toDownload);
+
+        object? job = null;
+        try
+        {
+            job = InvokeAllowNull(downloader, "BeginDownload", null, null, null);
+        }
+        catch (Exception ex) when (ex is COMException or MissingMethodException or TargetInvocationException)
+        {
+            job = null;
+        }
+
+        if (job is null)
+        {
+            progress?.Report(new PatchInstallProgress($"Downloading {count} update(s)…", null, false));
+            var syncRes = Invoke(downloader, "Download");
+            return (Convert.ToInt32(GetProp(syncRes, "ResultCode")), "");
+        }
+
+        var sw = Stopwatch.StartNew();
+        var abortSent = false;
+        while (!Convert.ToBoolean(GetProp(job, "IsCompleted")))
+        {
+            if (cancellationToken.IsCancellationRequested && !abortSent)
+            {
+                abortSent = true;
+                progress?.Report(new PatchInstallProgress("Cancelling Windows Update download…", null, false));
+                try { Invoke(job, "RequestAbort"); } catch { }
+            }
+
+            try
+            {
+                var prog = GetProp(job, "GetProgress");
+                var pct = Math.Clamp(Convert.ToInt32(GetProp(prog, "PercentComplete")), 0, 100);
+                var totalBytes = TryGetLongProp(prog, "TotalBytesToDownload");
+                var doneBytes = TryGetLongProp(prog, "CurrentUpdateBytesDownloaded");
+                if (doneBytes <= 0)
+                    doneBytes = TryGetLongProp(prog, "TotalBytesDownloaded");
+
+                var sizeInfo = totalBytes > 0
+                    ? $" ({doneBytes / (1024d * 1024d):0.#} / {totalBytes / (1024d * 1024d):0.#} MB)"
+                    : "";
+                var msg = abortSent
+                    ? $"Cancelling download ({pct}%) — {sw.Elapsed:mm\\:ss}…"
+                    : $"Downloading {count} update(s): {pct}%{sizeInfo} — {sw.Elapsed:mm\\:ss} elapsed";
+                progress?.Report(new PatchInstallProgress(msg, pct, true));
+            }
+            catch
+            {
+                progress?.Report(new PatchInstallProgress($"Downloading {count} update(s)… {sw.Elapsed:mm\\:ss} elapsed", null, false));
+            }
+
+            Thread.Sleep(500);
+        }
+
+        var downloadResult = Invoke(downloader, "EndDownload", job);
+        var downloadCode = Convert.ToInt32(GetProp(downloadResult, "ResultCode"));
+        return (downloadCode, "");
+    }
+
+    private static (int ResultCode, bool RebootRequired, string Error) RunInstallWithProgress(
+        object installer,
+        int count,
+        IProgress<PatchInstallProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        object? job = null;
+        try
+        {
+            job = InvokeAllowNull(installer, "BeginInstall", null, null, null);
+        }
+        catch (Exception ex) when (ex is COMException or MissingMethodException or TargetInvocationException)
+        {
+            job = null;
+        }
+
+        if (job is null)
+        {
+            progress?.Report(new PatchInstallProgress($"Installing {count} update(s) (this may take several minutes)…", null, false));
+            var syncRes = Invoke(installer, "Install");
+            return (Convert.ToInt32(GetProp(syncRes, "ResultCode")), Convert.ToBoolean(GetProp(syncRes, "RebootRequired")), "");
+        }
+
+        var sw = Stopwatch.StartNew();
+        var abortSent = false;
+        while (!Convert.ToBoolean(GetProp(job, "IsCompleted")))
+        {
+            if (cancellationToken.IsCancellationRequested && !abortSent)
+            {
+                abortSent = true;
+                progress?.Report(new PatchInstallProgress("Abort requested — waiting for Windows Update Servicing to stop safely…", null, false));
+                try { Invoke(job, "RequestAbort"); } catch { }
+            }
+
+            try
+            {
+                var prog = GetProp(job, "GetProgress");
+                var pct = Math.Clamp(Convert.ToInt32(GetProp(prog, "PercentComplete")), 0, 100);
+                var msg = abortSent
+                    ? $"Cancelling installation ({pct}%) — waiting for Windows Servicing ({sw.Elapsed:mm\\:ss})…"
+                    : $"Installing {count} update(s): {pct}% complete — {sw.Elapsed:mm\\:ss} elapsed (Windows Server cumulative updates can take 10–25 min)";
+                progress?.Report(new PatchInstallProgress(msg, pct, true));
+            }
+            catch
+            {
+                progress?.Report(new PatchInstallProgress($"Installing {count} update(s)… {sw.Elapsed:mm\\:ss} elapsed", null, false));
+            }
+
+            Thread.Sleep(500);
+        }
+
+        var installResult = Invoke(installer, "EndInstall", job);
         var installCode = Convert.ToInt32(GetProp(installResult, "ResultCode"));
         var reboot = Convert.ToBoolean(GetProp(installResult, "RebootRequired"));
         return (installCode, reboot, "");
@@ -587,6 +796,19 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
     private static object Invoke(object target, string method, params object[] args) =>
         target.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, target, args)
         ?? throw new InvalidOperationException($"COM call {method} returned null.");
+
+    private static object? InvokeAllowNull(object target, string method, params object?[] args) =>
+        target.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, target, args);
+
+    private static bool TryGetBoolProp(object target, string prop)
+    {
+        try { return Convert.ToBoolean(GetProp(target, prop)); } catch { return false; }
+    }
+
+    private static long TryGetLongProp(object target, string prop)
+    {
+        try { return Convert.ToInt64(GetProp(target, prop)); } catch { return 0; }
+    }
 
     private static object GetProp(object target, string prop, params object[] args) =>
         target.GetType().InvokeMember(prop, BindingFlags.GetProperty, null, target, args)

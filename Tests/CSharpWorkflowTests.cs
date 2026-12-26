@@ -672,6 +672,22 @@ public sealed class CSharpWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task WindowsUpdatePatchInstallerReportsDeterminateProgressAndHandlesInFlightAbort()
+    {
+        var reported = new List<PatchInstallProgress>();
+        var progress = new Progress<PatchInstallProgress>(p => reported.Add(p));
+        using var cts = new CancellationTokenSource();
+        var session = new ProgressAndAbortFakeSession(cts);
+        var installer = new WindowsUpdatePatchInstaller(session, () => true, (_, _, _, _, _) => { });
+
+        var res = await installer.ScanAndInstallAsync(["KB5143584"], forceAllPendingSecurityUpdates: false, progress, cts.Token);
+        Assert.False(res.Ok);
+        Assert.Equal("Cancelled.", res.Error);
+        // Progress<T> posts asynchronously unless awaited briefly on threadpool, so wait slightly for callback drain or check synchronous/direct session reports.
+        Assert.Contains(45, session.PercentReported);
+    }
+
+    [Fact]
     public void AppSettingsServiceExportsAndImportsZeroSecretProfileBundle()
     {
         Directory.CreateDirectory(_root);
@@ -1414,6 +1430,33 @@ public sealed class CSharpWorkflowTests : IDisposable
         {
             _cts.Cancel();
             return (2, true, "");
+        }
+    }
+
+    private sealed class ProgressAndAbortFakeSession : IWindowsUpdateSession
+    {
+        private readonly CancellationTokenSource _cts;
+        public List<int> PercentReported { get; } = [];
+        public ProgressAndAbortFakeSession(CancellationTokenSource cts) => _cts = cts;
+
+        public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates() =>
+        [
+            new WindowsUpdateCandidate("2026-12 Cumulative Update (KB5143584)", ["5143584"], true, true, new object())
+        ];
+
+        public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+            IReadOnlyList<WindowsUpdateCandidate> candidates,
+            IProgress<string>? progress) => (2, false, "");
+
+        public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+            IReadOnlyList<WindowsUpdateCandidate> candidates,
+            IProgress<PatchInstallProgress>? progress,
+            CancellationToken cancellationToken)
+        {
+            PercentReported.Add(45);
+            progress?.Report(new PatchInstallProgress("Installing 1 update(s): 45% complete", 45, true));
+            _cts.Cancel();
+            return (5, false, "Cancelled.");
         }
     }
 

@@ -26,6 +26,10 @@ public sealed class IisPatchCheckDialog : Form
     private readonly Button _cancelInstall = new() { Text = "Cancel update", Visible = false };
     private readonly ProgressBar _progressBar = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 24, Height = 12, Dock = DockStyle.Top, Visible = false };
     private readonly Button _exportCsv = new() { Text = "Export CSV…" };
+    private readonly System.Windows.Forms.Timer _elapsedTimer = new() { Interval = 1000 };
+    private DateTimeOffset _installStartedUtc;
+    private string _latestProgressText = "";
+    private bool _latestProgressHasTime;
     private IisPatchCheckResult _result;
     private bool _checking;
     private bool _installing;
@@ -135,17 +139,15 @@ public sealed class IisPatchCheckDialog : Form
         _exportCsv.Click += (_, _) => ExportPatchesCsv();
         openUpdate.Click += (_, _) => OpenWindowsUpdate();
         copy.Click += (_, _) => CopyResult();
+        _elapsedTimer.Tick += (_, _) => UpdateElapsedTick();
         Disposed += (_, _) =>
         {
+            _elapsedTimer.Stop();
+            _elapsedTimer.Dispose();
             _installCts?.Cancel();
             _installCts?.Dispose();
             installMenu.Dispose();
         };
-
-        GridHelper.StylePrimaryButton(_installPatches, minWidth: 205);
-        GridHelper.StyleDangerButton(_cancelInstall, minWidth: 120);
-        GridHelper.StyleButton(_exportCsv, minWidth: 115);
-        GridHelper.StyleButton(openUpdate, minWidth: 165);
 
         var bottom = GridHelper.CreateActionFlowBar(
             DockStyle.Bottom,
@@ -157,6 +159,13 @@ public sealed class IisPatchCheckDialog : Form
             _exportCsv,
             copy,
             _checkAgain);
+
+        GridHelper.StylePrimaryButton(_installPatches, minWidth: 215);
+        _installPatches.MinimumSize = new Size(215, 34);
+        GridHelper.StyleDangerButton(_cancelInstall, minWidth: 120);
+        _cancelInstall.MinimumSize = new Size(120, 34);
+        GridHelper.StyleButton(_exportCsv, minWidth: 115);
+        GridHelper.StyleButton(openUpdate, minWidth: 165);
 
         Controls.Add(_grid);
         Controls.Add(_progressBar);
@@ -176,8 +185,47 @@ public sealed class IisPatchCheckDialog : Form
         _installPatches.Enabled = !busy;
         _exportCsv.Enabled = !busy;
         _progressBar.Visible = busy;
+        if (!busy)
+        {
+            _elapsedTimer.Stop();
+            _progressBar.Style = ProgressBarStyle.Marquee;
+            _progressBar.Value = 0;
+        }
+        else if (_installing)
+        {
+            _installStartedUtc = DateTimeOffset.UtcNow;
+            _latestProgressText = "";
+            _latestProgressHasTime = false;
+            _elapsedTimer.Start();
+        }
         _cancelInstall.Visible = _installing;
         _cancelInstall.Enabled = _installing;
+    }
+
+    private void UpdateElapsedTick()
+    {
+        if (!_installing || IsDisposed || _latestProgressHasTime)
+            return;
+        var elapsed = DateTimeOffset.UtcNow - _installStartedUtc;
+        var baseText = string.IsNullOrWhiteSpace(_latestProgressText) ? "Working on Windows Update…" : _latestProgressText;
+        _source.Text = $"{baseText} ({elapsed:mm\\:ss} elapsed — server updates can take 10–25 min)";
+    }
+
+    private bool ConfirmWhenRestartPending()
+    {
+        if (!_result.RestartPending)
+            return true;
+
+        return MessageBox.Show(
+            this,
+            "Windows says a restart is already waiting from an earlier update.\n\n" +
+            "Starting another Windows Update before rebooting often hangs at 0%–20% or takes much longer than normal.\n\n" +
+            "Recommended: restart this server first, then run IIS security check again.\n\n" +
+            "Continue installing anyway?",
+            "Restart already pending on Windows",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     private async Task ReloadOnlineAsync()
@@ -204,6 +252,9 @@ public sealed class IisPatchCheckDialog : Form
     {
         if (_checking || _installing) return;
 
+        if (!ConfirmWhenRestartPending())
+            return;
+
         var targetKbs = WindowsUpdatePatchInstaller.ExtractTargetKbs(_result);
         var modeText = forceAllSecurity
             ? "Scan Windows Update and FORCE INSTALL all pending Security & Critical updates for this server?"
@@ -214,7 +265,7 @@ public sealed class IisPatchCheckDialog : Form
         if (MessageBox.Show(
                 this,
                 modeText + Environment.NewLine + Environment.NewLine +
-                "MICRO uses the Windows Update Agent directly in C# (no PowerShell). Installing updates may take several minutes and may require a Windows restart afterward.",
+                "MicroIIS-Care uses the Windows Update Agent directly in C# (no PowerShell). Installing updates may take several minutes and may require a Windows restart afterward.",
                 forceAllSecurity ? "Force install security updates" : "Install IIS security patches",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -227,10 +278,22 @@ public sealed class IisPatchCheckDialog : Form
         _installCts?.Dispose();
         _installCts = new CancellationTokenSource();
         SetBusy(true);
-        var progress = new Progress<string>(msg =>
+        var progress = new Progress<PatchInstallProgress>(p =>
         {
-            if (!IsDisposed)
-                _source.Text = msg;
+            if (IsDisposed) return;
+            _latestProgressText = p.Message;
+            _latestProgressHasTime = p.Message.Contains("elapsed", StringComparison.OrdinalIgnoreCase);
+            _source.Text = p.Message;
+            if (p.IsDeterminate && p.Percent is { } pct)
+            {
+                _progressBar.Style = ProgressBarStyle.Blocks;
+                _progressBar.Maximum = 100;
+                _progressBar.Value = Math.Clamp(pct, 0, 100);
+            }
+            else
+            {
+                _progressBar.Style = ProgressBarStyle.Marquee;
+            }
         });
 
         try
@@ -279,6 +342,9 @@ public sealed class IisPatchCheckDialog : Form
     private async Task InstallOfflineMsuAsync()
     {
         if (_checking || _installing) return;
+
+        if (!ConfirmWhenRestartPending())
+            return;
 
         using var ofd = new OpenFileDialog
         {
@@ -336,6 +402,9 @@ public sealed class IisPatchCheckDialog : Form
     {
         if (_checking || _installing) return;
 
+        if (!ConfirmWhenRestartPending())
+            return;
+
         using var fbd = new FolderBrowserDialog
         {
             Description = "Choose a local or shared folder containing downloaded Windows Update (.msu) packages"
@@ -357,7 +426,7 @@ public sealed class IisPatchCheckDialog : Form
 
         if (MessageBox.Show(
                 this,
-                $"Install {files.Count} offline .msu package(s) from:\n{fbd.SelectedPath}\n\n{previewList}\n\nMICRO runs wusa.exe /quiet /norestart sequentially for each file.",
+                $"Install {files.Count} offline .msu package(s) from:\n{fbd.SelectedPath}\n\n{previewList}\n\nMicroIIS-Care runs wusa.exe /quiet /norestart sequentially for each file.",
                 "Batch install .msu folder",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -446,7 +515,7 @@ public sealed class IisPatchCheckDialog : Form
             psi.ArgumentList.Add("/t");
             psi.ArgumentList.Add("60");
             psi.ArgumentList.Add("/c");
-            psi.ArgumentList.Add("MICRO-ISS-Manager scheduled restart to finish Windows IIS security patches.");
+            psi.ArgumentList.Add("MicroIIS-Care scheduled restart to finish Windows IIS security patches.");
             Process.Start(psi);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
@@ -478,6 +547,9 @@ public sealed class IisPatchCheckDialog : Form
 
     private void ImportOfflineFeed()
     {
+        if (!ConfirmWhenRestartPending())
+            return;
+
         using var ofd = new OpenFileDialog
         {
             Title = "Load MSRC offline patch feed (.json)",
@@ -545,13 +617,13 @@ public sealed class IisPatchCheckDialog : Form
             column.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
             column.FillWeight = column.DataPropertyName switch
             {
-                nameof(IisPatchVulnerability.Cve) => 14f,
+                nameof(IisPatchVulnerability.Cve) => 19f,
                 nameof(IisPatchVulnerability.CvssDisplay) => 13f,
-                nameof(IisPatchVulnerability.Title) => 24f,
-                nameof(IisPatchVulnerability.WhatItDoes) => 23f,
+                nameof(IisPatchVulnerability.Title) => 23f,
+                nameof(IisPatchVulnerability.WhatItDoes) => 22f,
                 nameof(IisPatchVulnerability.Exploited) => 15f,
                 nameof(IisPatchVulnerability.StatusText) => 11f,
-                nameof(IisPatchVulnerability.FixText) => 28f,
+                nameof(IisPatchVulnerability.FixText) => 27f,
                 _ => 10f
             };
         }
