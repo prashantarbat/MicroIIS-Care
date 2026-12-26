@@ -4,9 +4,9 @@ using MicronIISSSLManager.Services;
 namespace MicronIISSSLManager.UI;
 
 /// <summary>
-/// Beginner-friendly built-in Let's Encrypt (ACME v2 HTTP-01) certificate requester that writes the
-/// validation challenge file directly into the IIS site folder, obtains a trusted certificate in
-/// pure C#, installs it into <c>LocalMachine\My</c>, and optionally attaches it to IIS.
+/// Built-in pure C# RFC 8555 ACME v2 requester and managed renewal viewer supporting Let's Encrypt
+/// Staging/Production, custom enterprise directories with External Account Binding (EAB), HTTP-01
+/// port-80 pre-flight testing, and guided DNS-01 wildcard validation.
 /// </summary>
 public sealed class AcmeCertificateDialog : Form
 {
@@ -19,14 +19,28 @@ public sealed class AcmeCertificateDialog : Form
         public override string ToString() => Label;
     }
 
+    private sealed class ManagedRow
+    {
+        public string Site { get; init; } = "";
+        public string Domains { get; init; } = "";
+        public string Server { get; init; } = "";
+        public string Mode { get; init; } = "";
+        public string Expires { get; init; } = "";
+        public string Thumbprint { get; init; } = "";
+        [System.ComponentModel.Browsable(false)]
+        public required AcmeManagedEntry Entry { get; init; }
+    }
+
     private readonly IisService _iis;
     private readonly TlsProbeService _tlsProbe;
     private readonly BackupService _backup;
+    private readonly IReadOnlyList<BindingRecord> _bindings;
     private readonly bool _isAdmin;
     private readonly Action<string, string, string, bool, string>? _recordJournal;
 
-    private readonly ComboBox _sitePicker = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 460 };
-    private readonly TextBox _domainsBox = new() { PlaceholderText = "e.g. app.example.com, www.example.com" };
+    // Request tab controls
+    private readonly ComboBox _sitePicker = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 470 };
+    private readonly TextBox _domainsBox = new() { PlaceholderText = "e.g. app.example.com, www.example.com (or *.example.com with DNS-01)" };
     private readonly TextBox _siteRootBox = new() { PlaceholderText = @"C:\inetpub\wwwroot" };
     private readonly TextBox _emailBox = new() { PlaceholderText = "admin@example.com (optional — used for expiry alerts)" };
     private readonly RadioButton _stagingRadio = new()
@@ -46,6 +60,28 @@ public sealed class AcmeCertificateDialog : Form
         Checked = true,
         AutoSize = true
     };
+    private readonly CheckBox _advancedToggle = new()
+    {
+        Text = "Show Enterprise / Wildcard options (Custom ACME Server, EAB, DNS-01)",
+        AutoSize = true
+    };
+    private readonly Panel _advancedPanel = new()
+    {
+        Dock = DockStyle.Top,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        Visible = false,
+        BackColor = Color.FromArgb(248, 250, 252),
+        Padding = new Padding(10, 8, 10, 8)
+    };
+    private readonly TextBox _customDirBox = new() { PlaceholderText = "Optional custom ACME v2 directory URL (https://...)" };
+    private readonly TextBox _eabKidBox = new() { PlaceholderText = "Optional EAB Key ID" };
+    private readonly TextBox _eabHmacBox = new() { PlaceholderText = "Optional EAB HMAC Key (base64url)", UseSystemPasswordChar = true };
+    private readonly CheckBox _dns01Checkbox = new()
+    {
+        Text = "Use DNS-01 TXT validation instead of HTTP port 80 (required for *.wildcard certificates)",
+        AutoSize = true
+    };
     private readonly ProgressBar _progressBar = new()
     {
         Style = ProgressBarStyle.Marquee,
@@ -63,10 +99,18 @@ public sealed class AcmeCertificateDialog : Form
         Font = new Font("Consolas", 9.5f),
         BackColor = Color.FromArgb(248, 250, 252)
     };
+    private readonly Button _testPort80Btn = new() { Text = "Test Port 80" };
     private readonly Button _issueBtn = new() { Text = "Get Free Certificate Now" };
     private readonly Button _cancelReqBtn = new() { Text = "Cancel Request", Enabled = false };
-    private readonly Button _closeBtn = new() { Text = "Close", DialogResult = DialogResult.Cancel };
 
+    // Managed renewals tab controls
+    private readonly DataGridView _managedGrid = new();
+    private readonly Label _managedSummary = new() { AutoSize = true };
+    private readonly Button _renewDueBtn = new() { Text = "Renew Due Now" };
+    private readonly Button _switchProdBtn = new() { Text = "Switch Staging \u2192 Production" };
+    private readonly Button _removeManagedBtn = new() { Text = "Remove Schedule" };
+
+    private readonly Button _closeBtn = new() { Text = "Close", DialogResult = DialogResult.Cancel };
     private CancellationTokenSource? _cts;
     private bool _busy;
 
@@ -86,28 +130,62 @@ public sealed class AcmeCertificateDialog : Form
         _iis = iis;
         _tlsProbe = tlsProbe;
         _backup = backup;
+        _bindings = bindings;
         _isAdmin = isAdministrator;
         _recordJournal = recordJournal;
 
         Text = "Get a Free Public Certificate (Let's Encrypt / ACME)";
         GridHelper.ApplyAppIcon(this);
-        Width = 760;
-        Height = 660;
-        MinimumSize = new Size(640, 560);
+        Width = 820;
+        Height = 720;
+        MinimumSize = new Size(680, 580);
         StartPosition = FormStartPosition.CenterParent;
         BackColor = Color.White;
 
         var header = GridHelper.CreatePageHeader(
-            "Get a free public certificate (Let's Encrypt)",
-            "Automatically proves domain ownership over HTTP port 80 inside IIS, installs the signed certificate, and attaches it to your website.");
+            "Get a free public certificate (ACME v2)",
+            "Request browser-trusted Let's Encrypt or enterprise ACME certificates in pure C#, test port 80 first, and manage auto-renewals.");
 
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var requestTab = new TabPage("Request Certificate") { BackColor = Color.White };
+        var managedTab = new TabPage("Managed Auto-Renewals") { BackColor = Color.White, Padding = new Padding(8) };
+
+        BuildRequestTab(requestTab, bindings, plainHttpBindings, preselectedBinding);
+        BuildManagedTab(managedTab);
+        tabs.TabPages.Add(requestTab);
+        tabs.TabPages.Add(managedTab);
+
+        _issueBtn.Click += async (_, _) => await StartIssuanceAsync();
+        _cancelReqBtn.Click += (_, _) => _cts?.Cancel();
+        GridHelper.StylePrimaryButton(_issueBtn, minWidth: 195);
+        GridHelper.StyleButton(_cancelReqBtn, minWidth: 120);
+        GridHelper.StyleButton(_closeBtn, minWidth: 92);
+
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _issueBtn, _cancelReqBtn, _closeBtn);
+
+        Controls.Add(tabs);
+        Controls.Add(header);
+        Controls.Add(bottom);
+        CancelButton = _closeBtn;
+
+        if (_sitePicker.Items.Count > 0)
+            OnSitePicked();
+        ReloadManagedGrid();
+    }
+
+    private void BuildRequestTab(
+        TabPage tab,
+        IReadOnlyList<BindingRecord> bindings,
+        IReadOnlyList<PlainHttpBinding> plainHttpBindings,
+        BindingRecord? preselectedBinding)
+    {
         var form = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            Padding = new Padding(16, 8, 16, 8),
+            Padding = new Padding(14, 8, 14, 6),
             BackColor = Color.White
         };
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 165));
@@ -117,15 +195,20 @@ public sealed class AcmeCertificateDialog : Form
         _sitePicker.SelectedIndexChanged += (_, _) => OnSitePicked();
 
         var browseFolderBtn = new Button { Text = "Browse…", AutoSize = true };
-        GridHelper.StyleButton(browseFolderBtn, minWidth: 85);
+        GridHelper.StyleButton(browseFolderBtn, minWidth: 82);
         browseFolderBtn.Click += (_, _) => BrowseSiteFolder();
 
-        var rootRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0) };
+        GridHelper.StyleButton(_testPort80Btn, minWidth: 105);
+        _testPort80Btn.Click += async (_, _) => await RunPort80TestAsync();
+
+        var rootRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0) };
         rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _siteRootBox.Dock = DockStyle.Fill;
         rootRow.Controls.Add(_siteRootBox, 0, 0);
         rootRow.Controls.Add(browseFolderBtn, 1, 0);
+        rootRow.Controls.Add(_testPort80Btn, 2, 0);
 
         _domainsBox.Dock = DockStyle.Fill;
         _emailBox.Dock = DockStyle.Fill;
@@ -145,6 +228,7 @@ public sealed class AcmeCertificateDialog : Form
         form.Controls.Add(MakeFieldLabel("Certificate server:"), 0, 4);
         form.Controls.Add(serverModePanel, 1, 4);
         form.Controls.Add(_attachBindingCheckbox, 1, 5);
+        form.Controls.Add(_advancedToggle, 1, 6);
 
         if (!_isAdmin)
         {
@@ -153,38 +237,183 @@ public sealed class AcmeCertificateDialog : Form
             _attachBindingCheckbox.Text += " (Run as Administrator to install to LocalMachine and bind IIS)";
         }
 
-        var noteBanner = new Label
+        _advancedToggle.CheckedChanged += (_, _) => _advancedPanel.Visible = _advancedToggle.Checked;
+
+        var advGrid = new TableLayoutPanel
         {
-            Text = "Requirement: This server must be reachable from the internet on HTTP port 80 for the domain name(s) above so Let's Encrypt can read /.well-known/acme-challenge/.",
             Dock = DockStyle.Top,
             AutoSize = true,
-            MaximumSize = new Size(710, 0),
-            Padding = new Padding(16, 6, 16, 8),
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2
+        };
+        advGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 165));
+        advGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _customDirBox.Dock = DockStyle.Fill;
+        _eabKidBox.Dock = DockStyle.Fill;
+        _eabHmacBox.Dock = DockStyle.Fill;
+        advGrid.Controls.Add(MakeFieldLabel("Custom Directory URL:"), 0, 0);
+        advGrid.Controls.Add(_customDirBox, 1, 0);
+        advGrid.Controls.Add(MakeFieldLabel("EAB Key ID:"), 0, 1);
+        advGrid.Controls.Add(_eabKidBox, 1, 1);
+        advGrid.Controls.Add(MakeFieldLabel("EAB HMAC Key:"), 0, 2);
+        advGrid.Controls.Add(_eabHmacBox, 1, 2);
+        advGrid.Controls.Add(_dns01Checkbox, 1, 3);
+        _dns01Checkbox.CheckedChanged += (_, _) => _testPort80Btn.Enabled = !_dns01Checkbox.Checked;
+        _advancedPanel.Controls.Add(advGrid);
+
+        var noteBanner = new Label
+        {
+            Text = "Tip: Use 'Test Port 80' to confirm /.well-known/acme-challenge/ is reachable over HTTP before requesting, or enable DNS-01 for *.wildcard certificates.",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(760, 0),
+            Padding = new Padding(14, 6, 14, 6),
             ForeColor = Color.FromArgb(146, 64, 14),
             BackColor = Color.FromArgb(255, 251, 235)
         };
 
-        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 8, 16, 8) };
+        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 6, 14, 8) };
         logHost.Controls.Add(_logBox);
         logHost.Controls.Add(_progressBar);
 
-        _issueBtn.Click += async (_, _) => await StartIssuanceAsync();
-        _cancelReqBtn.Click += (_, _) => _cts?.Cancel();
-        GridHelper.StylePrimaryButton(_issueBtn, minWidth: 195);
-        GridHelper.StyleButton(_cancelReqBtn, minWidth: 120);
-        GridHelper.StyleButton(_closeBtn, minWidth: 92);
+        tab.Controls.Add(logHost);
+        tab.Controls.Add(noteBanner);
+        tab.Controls.Add(_advancedPanel);
+        tab.Controls.Add(form);
+    }
 
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _issueBtn, _cancelReqBtn, _closeBtn);
+    private void BuildManagedTab(TabPage tab)
+    {
+        var banner = GridHelper.CreateBanner(_managedSummary, shaded: true);
+        GridHelper.StylePrimaryButton(_renewDueBtn, minWidth: 140);
+        GridHelper.StyleButton(_switchProdBtn, minWidth: 205);
+        GridHelper.StyleDangerButton(_removeManagedBtn, minWidth: 140);
 
-        Controls.Add(logHost);
-        Controls.Add(noteBanner);
-        Controls.Add(form);
-        Controls.Add(header);
-        Controls.Add(bottom);
-        CancelButton = _closeBtn;
+        _renewDueBtn.Enabled = _isAdmin;
+        _renewDueBtn.Click += async (_, _) => await RenewDueManagedAsync();
+        _switchProdBtn.Click += (_, _) => SwitchSelectedToProduction();
+        _removeManagedBtn.Click += (_, _) => RemoveSelectedManaged();
 
-        if (_sitePicker.Items.Count > 0)
-            OnSitePicked();
+        var bar = GridHelper.CreateActionFlowBar(
+            DockStyle.Top,
+            FlowDirection.LeftToRight,
+            _renewDueBtn,
+            _switchProdBtn,
+            _removeManagedBtn);
+
+        GridHelper.Configure(_managedGrid);
+        GridHelper.AttachEmptyState(_managedGrid, () => "No saved Let's Encrypt auto-renewal profiles yet.\n\nIssue a certificate on the first tab to save one automatically.");
+
+        tab.Controls.Add(_managedGrid);
+        tab.Controls.Add(bar);
+        tab.Controls.Add(banner);
+    }
+
+    private void ReloadManagedGrid()
+    {
+        var entries = AcmeClientService.LoadManagedEntries();
+        var rows = entries
+            .OrderBy(e => e.ExpiresUtc)
+            .Select(e => new ManagedRow
+            {
+                Site = e.SiteName,
+                Domains = string.Join(", ", e.Domains),
+                Server = string.IsNullOrWhiteSpace(e.CustomDirectoryUrl)
+                    ? (e.UseStaging ? "Let's Encrypt Staging" : "Let's Encrypt Production")
+                    : e.CustomDirectoryUrl,
+                Mode = e.UseDns01 ? "DNS-01" : "HTTP-01",
+                Expires = e.ExpiresUtc.ToLocalTime().ToString("yyyy-MM-dd"),
+                Thumbprint = e.LastThumbprint,
+                Entry = e
+            })
+            .ToList();
+
+        GridHelper.Bind(_managedGrid, rows);
+        _managedSummary.Text = rows.Count == 0
+            ? "No managed ACME renewal profiles saved yet."
+            : $"{rows.Count} managed profile(s) in acme-managed.json (renewed automatically when '--renew-acme' is enabled in Daily Audits).";
+
+        _switchProdBtn.Enabled = rows.Count > 0;
+        _removeManagedBtn.Enabled = rows.Count > 0;
+    }
+
+    private async Task RunPort80TestAsync()
+    {
+        var domains = SelfSignedCertService.ParseSubjectAltNames(_domainsBox.Text);
+        var host = domains.Count > 0 ? domains[0] : "";
+        var root = _siteRootBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        {
+            MessageBox.Show(this, "Pick an existing IIS website disk folder first.", "Folder needed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _testPort80Btn.Enabled = false;
+        _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Testing http://{host}/.well-known/acme-challenge/ ...{Environment.NewLine}");
+        try
+        {
+            var (ok, detail) = await AcmeClientService.TestPort80ChallengeAsync(root, host);
+            _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {detail}{Environment.NewLine}");
+            MessageBox.Show(this, detail, ok ? "Port 80 challenge reachable" : "Port 80 check failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _testPort80Btn.Enabled = !_dns01Checkbox.Checked;
+        }
+    }
+
+    private async Task RenewDueManagedAsync()
+    {
+        if (!_isAdmin || _busy) return;
+        _busy = true;
+        _renewDueBtn.Enabled = false;
+        try
+        {
+            var res = await AcmeClientService.RenewDueEntriesAsync(_iis, _backup, _bindings, 30);
+            if (IsDisposed) return;
+
+            if (res.RenewedCount > 0)
+                AnyChangeApplied = true;
+            ReloadManagedGrid();
+
+            var body = res.CheckedCount == 0
+                ? "All managed HTTP-01 certificates still have more than 30 days left before expiry."
+                : $"Checked {res.CheckedCount} due item(s): {res.RenewedCount} renewed, {res.FailedCount} failed.\r\n\r\n{string.Join("\r\n", res.Messages)}";
+            MessageBox.Show(this, body, "ACME Renewal Check", MessageBoxButtons.OK, res.FailedCount > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+        finally
+        {
+            _busy = false;
+            if (!IsDisposed)
+                _renewDueBtn.Enabled = _isAdmin;
+        }
+    }
+
+    private void SwitchSelectedToProduction()
+    {
+        if (_managedGrid.CurrentRow?.DataBoundItem is not ManagedRow row)
+        {
+            MessageBox.Show(this, "Pick a profile in the table first.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var updated = row.Entry with { UseStaging = false, ExpiresUtc = DateTimeOffset.UtcNow };
+        AcmeClientService.SaveManagedEntry(updated);
+        ReloadManagedGrid();
+        MessageBox.Show(this, $"Switched '{row.Domains}' to Let's Encrypt Production and marked it ready for renewal. Click 'Renew Due Now' or run the request tab to replace the test cert.", "Switched to Production", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void RemoveSelectedManaged()
+    {
+        if (_managedGrid.CurrentRow?.DataBoundItem is not ManagedRow row)
+            return;
+
+        if (MessageBox.Show(this, $"Stop automatic renewals for '{row.Domains}'?", "Remove schedule", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        AcmeClientService.RemoveManagedEntry(row.Entry);
+        ReloadManagedGrid();
     }
 
     private void PopulateChoices(
@@ -272,6 +501,75 @@ public sealed class AcmeCertificateDialog : Form
             _siteRootBox.Text = dlg.SelectedPath;
     }
 
+    private Task<bool> PromptUserForDns01TxtAsync(string recordName, string txtValue, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        if (IsDisposed || ct.IsCancellationRequested)
+        {
+            tcs.TrySetResult(false);
+            return tcs.Task;
+        }
+
+        BeginInvoke(() =>
+        {
+            using var prompt = new Form
+            {
+                Text = "Add DNS TXT Record (DNS-01)",
+                Width = 620,
+                Height = 310,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Color.White,
+                Padding = new Padding(14)
+            };
+
+            var info = new Label
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                MaximumSize = new Size(570, 0),
+                Text = "Create this DNS TXT record at your DNS provider, wait 1–2 minutes for propagation, then click 'Verify & Continue':"
+            };
+
+            var recordBox = new TextBox
+            {
+                ReadOnly = true,
+                Dock = DockStyle.Top,
+                Font = new Font("Consolas", 10f),
+                Text = $"Host / Name: {recordName}"
+            };
+            var valueBox = new TextBox
+            {
+                ReadOnly = true,
+                Dock = DockStyle.Top,
+                Font = new Font("Consolas", 10f),
+                Text = txtValue
+            };
+
+            var copyBtn = new Button { Text = "Copy TXT Value" };
+            copyBtn.Click += (_, _) => Clipboard.SetText(txtValue);
+            var okBtn = new Button { Text = "Verify && Continue", DialogResult = DialogResult.OK };
+            var cancelBtn = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
+            GridHelper.StyleButton(copyBtn, minWidth: 120);
+            GridHelper.StylePrimaryButton(okBtn, minWidth: 145);
+            GridHelper.StyleButton(cancelBtn, minWidth: 90);
+
+            var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, okBtn, cancelBtn, copyBtn);
+            prompt.Controls.Add(valueBox);
+            prompt.Controls.Add(recordBox);
+            prompt.Controls.Add(info);
+            prompt.Controls.Add(bar);
+            prompt.AcceptButton = okBtn;
+            prompt.CancelButton = cancelBtn;
+
+            tcs.TrySetResult(prompt.ShowDialog(this) == DialogResult.OK);
+        });
+
+        return tcs.Task;
+    }
+
     private async Task StartIssuanceAsync()
     {
         if (_busy) return;
@@ -293,10 +591,11 @@ public sealed class AcmeCertificateDialog : Form
             return;
         }
 
+        var useDns01 = _dns01Checkbox.Checked;
         var root = _siteRootBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+        if (!useDns01 && (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)))
         {
-            MessageBox.Show(this, "Choose an existing website folder on disk so the HTTP-01 challenge file can be served on port 80.", "Folder not found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "Choose an existing website folder on disk so the HTTP-01 challenge file can be served on port 80 (or enable DNS-01).", "Folder not found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -314,7 +613,12 @@ public sealed class AcmeCertificateDialog : Form
                 domains,
                 root,
                 _emailBox.Text.Trim(),
-                UseStaging: _stagingRadio.Checked);
+                UseStaging: _stagingRadio.Checked,
+                CustomDirectoryUrl: _customDirBox.Text.Trim(),
+                EabKeyId: _eabKidBox.Text.Trim(),
+                EabHmacKey: _eabHmacBox.Text.Trim(),
+                UseDns01: useDns01,
+                PromptDns01Txt: useDns01 ? PromptUserForDns01TxtAsync : null);
 
             var res = await acme.IssueAndInstallAsync(req, line =>
             {
@@ -335,7 +639,7 @@ public sealed class AcmeCertificateDialog : Form
             _recordJournal?.Invoke(
                 "ACME issuance",
                 domains[0],
-                $"Issued {(req.UseStaging ? "Staging" : "Production")} certificate {res.Thumbprint}",
+                $"Issued certificate {res.Thumbprint}",
                 true,
                 $"Expires {res.NotAfter:yyyy-MM-dd}");
 
@@ -368,12 +672,16 @@ public sealed class AcmeCertificateDialog : Form
                     UseStaging: req.UseStaging,
                     LastThumbprint: res.Thumbprint,
                     ExpiresUtc: res.NotAfter.ToUniversalTime(),
-                    LastRenewedUtc: DateTimeOffset.UtcNow));
-                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Saved renewal profile to acme-managed.json for --renew-acme automation.{Environment.NewLine}");
+                    LastRenewedUtc: DateTimeOffset.UtcNow,
+                    CustomDirectoryUrl: req.CustomDirectoryUrl,
+                    EabKeyId: req.EabKeyId,
+                    UseDns01: req.UseDns01));
+                ReloadManagedGrid();
+                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Saved renewal profile to acme-managed.json.{Environment.NewLine}");
             }
             catch
             {
-                // Non-fatal if %ProgramData% is not writable when non-admin or sandboxed.
+                // Non-fatal if %ProgramData% is not writable.
             }
 
             MessageBox.Show(this, finalSummary, "ACME certificate ready", MessageBoxButtons.OK, MessageBoxIcon.Information);

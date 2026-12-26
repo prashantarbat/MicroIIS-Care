@@ -73,6 +73,13 @@ public sealed class EasyCertificateWizardDialog : Form
         Checked = false,
         AutoSize = true
     };
+    private readonly CheckBox _redirectHttpCheckbox = new()
+    {
+        Text = "Also redirect http:// visitors to https:// and add HSTS (keeps /.well-known/acme-challenge/ on HTTP)",
+        Checked = false,
+        AutoSize = true,
+        Visible = false
+    };
     private readonly ProgressBar _progress = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 24, Height = 18, Visible = false, Dock = DockStyle.Top };
     private readonly Label _resultBox = new() { AutoSize = true, MaximumSize = new Size(680, 0), Font = new Font("Segoe UI", 10f), Visible = false };
     private readonly List<string> _createdTempPfxPaths = new();
@@ -298,15 +305,17 @@ public sealed class EasyCertificateWizardDialog : Form
 
         _summaryTitle.Margin = new Padding(0, 0, 0, 8);
         _summaryBody.Margin = new Padding(0, 0, 0, 12);
-        _archiveExpiredCheckbox.Margin = new Padding(0, 0, 0, 12);
+        _archiveExpiredCheckbox.Margin = new Padding(0, 0, 0, 8);
+        _redirectHttpCheckbox.Margin = new Padding(0, 0, 0, 12);
         _progress.Margin = new Padding(0, 0, 0, 12);
         _resultBox.Margin = new Padding(0, 4, 0, 0);
 
         layout.Controls.Add(_summaryTitle, 0, 0);
         layout.Controls.Add(_summaryBody, 0, 1);
         layout.Controls.Add(_archiveExpiredCheckbox, 0, 2);
-        layout.Controls.Add(_progress, 0, 3);
-        layout.Controls.Add(_resultBox, 0, 4);
+        layout.Controls.Add(_redirectHttpCheckbox, 0, 3);
+        layout.Controls.Add(_progress, 0, 4);
+        layout.Controls.Add(_resultBox, 0, 5);
         _page3.Controls.Add(layout);
     }
 
@@ -563,6 +572,11 @@ public sealed class EasyCertificateWizardDialog : Form
             .ToList();
         _archiveExpiredCheckbox.Visible = replaceableExpired.Count > 0;
         _archiveExpiredCheckbox.Checked = replaceableExpired.Count > 0;
+
+        var hasPlainHttpRoot = chosen.Any(b => _plainHttpBindings.Any(p =>
+            p.SiteId == b.SiteId && !string.IsNullOrWhiteSpace(p.PhysicalPath)));
+        _redirectHttpCheckbox.Visible = hasPlainHttpRoot;
+        _redirectHttpCheckbox.Checked = false;
     }
 
     private List<BindingRecord> SelectedWebsites()
@@ -665,6 +679,7 @@ public sealed class EasyCertificateWizardDialog : Form
 
         var chosen = SelectedWebsites();
         var cleanupExpired = _archiveExpiredCheckbox.Visible && _archiveExpiredCheckbox.Checked;
+        var applyRedirectAndHsts = _redirectHttpCheckbox.Visible && _redirectHttpCheckbox.Checked;
         var path = _filePath.Text.Trim();
         var pwd = _password.Text.Length == 0 ? null : _password.Text;
 
@@ -672,6 +687,7 @@ public sealed class EasyCertificateWizardDialog : Form
         _nextBtn.Enabled = false;
         _cancelBtn.Enabled = false;
         _archiveExpiredCheckbox.Enabled = false;
+        _redirectHttpCheckbox.Enabled = false;
         _progress.Visible = true;
         _summaryTitle.Text = "Working on it — please wait a moment…";
 
@@ -734,6 +750,36 @@ public sealed class EasyCertificateWizardDialog : Form
                         var (removedOk, removedMsg) = CertificateHygieneService.RemoveUnusedMachineCertificate(oldThumb, "My", _backup.BackupFolder);
                         notes.Add(removedOk ? $"\u2713 Cleaned up expired certificate {oldThumb}." : $"\u2022 Kept {oldThumb}: {removedMsg}");
                         ChangeJournalService.Record("Certificate cleanup (wizard)", oldThumb, removedMsg, removedOk ? "Archived and removed." : "Skipped.", removedOk);
+                    }
+                }
+
+                if (applyRedirectAndHsts)
+                {
+                    var policySvc = new HttpsPolicyService();
+                    var policyOpts = new HttpsPolicyOptions(AddHsts: true, AddRedirect: true, AllowAcmeHttpChallenge: true);
+                    foreach (var siteGroup in chosen.GroupBy(b => b.SiteId))
+                    {
+                        var phys = _plainHttpBindings.FirstOrDefault(p =>
+                            p.SiteId == siteGroup.Key && !string.IsNullOrWhiteSpace(p.PhysicalPath))?.PhysicalPath ?? "";
+                        if (phys.Length == 0) continue;
+
+                        var policyPreview = policySvc.Inspect(siteGroup.First().SiteName, phys, policyOpts);
+                        if (!policyPreview.Ok)
+                        {
+                            notes.Add($"\u2022 Redirect/HSTS skipped for {siteGroup.First().SiteName}: {policyPreview.Error}");
+                            continue;
+                        }
+
+                        var policyRes = policySvc.Apply(policyPreview, policyOpts, _backup.BackupFolder);
+                        notes.Add(policyRes.Ok
+                            ? $"\u2713 Enabled HTTP\u2192HTTPS redirect & HSTS on {siteGroup.First().SiteName}."
+                            : $"\u2022 Redirect/HSTS issue on {siteGroup.First().SiteName}: {policyRes.Error}");
+                        ChangeJournalService.Record(
+                            "HSTS / HTTPS redirect",
+                            siteGroup.First().SiteName,
+                            policyRes.Ok ? policyRes.Detail : policyRes.Error,
+                            policyRes.Ok ? "Applied via Certificate Wizard." : "Not applied.",
+                            policyRes.Ok);
                     }
                 }
 

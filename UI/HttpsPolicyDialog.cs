@@ -19,6 +19,12 @@ public sealed class HttpsPolicyDialog : Form
     private readonly Label _state = new();
     private readonly CheckBox _hsts = new() { Text = "Add HSTS header", AutoSize = true, Checked = true };
     private readonly CheckBox _redirect = new() { Text = "Redirect HTTP to HTTPS", AutoSize = true, Checked = true };
+    private readonly CheckBox _allowAcmeChallenge = new()
+    {
+        Text = "Keep /.well-known/acme-challenge/ on HTTP (recommended for Let's Encrypt)",
+        AutoSize = true,
+        Checked = true
+    };
     private readonly TextBox _preview = new()
     {
         Multiline = true,
@@ -65,7 +71,12 @@ public sealed class HttpsPolicyDialog : Form
             BackColor = Color.White
         };
         _hsts.CheckedChanged += (_, _) => UpdatePreview();
-        _redirect.CheckedChanged += (_, _) => UpdatePreview();
+        _redirect.CheckedChanged += (_, _) =>
+        {
+            _allowAcmeChallenge.Enabled = _redirect.Checked;
+            UpdatePreview();
+        };
+        _allowAcmeChallenge.CheckedChanged += (_, _) => UpdatePreview();
         options.Controls.Add(new Label
         {
             Text = "Changes:",
@@ -74,6 +85,7 @@ public sealed class HttpsPolicyDialog : Form
         });
         options.Controls.Add(_hsts);
         options.Controls.Add(_redirect);
+        options.Controls.Add(_allowAcmeChallenge);
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         _apply.Enabled = isAdministrator;
@@ -89,7 +101,7 @@ public sealed class HttpsPolicyDialog : Form
         UpdatePreview();
     }
 
-    private HttpsPolicyOptions Options => new(_hsts.Checked, _redirect.Checked);
+    private HttpsPolicyOptions Options => new(_hsts.Checked, _redirect.Checked, _allowAcmeChallenge.Checked);
 
     private void UpdatePreview()
     {

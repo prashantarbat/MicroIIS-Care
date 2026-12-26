@@ -415,15 +415,26 @@ public sealed partial class HttpsPolicyService
                 .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), RedirectRuleName, StringComparison.Ordinal));
 
             rule?.Remove();
+            var conditions = new XElement("conditions",
+                new XElement("add",
+                    new XAttribute("input", "{HTTPS}"),
+                    new XAttribute("pattern", "off"),
+                    new XAttribute("ignoreCase", "true")));
+
+            if (options.AllowAcmeHttpChallenge)
+            {
+                conditions.Add(new XElement("add",
+                    new XAttribute("input", "{REQUEST_URI}"),
+                    new XAttribute("pattern", @"^/\.well-known/acme-challenge/"),
+                    new XAttribute("negate", "true"),
+                    new XAttribute("ignoreCase", "true")));
+            }
+
             rules.Add(new XElement("rule",
                 new XAttribute("name", RedirectRuleName),
                 new XAttribute("stopProcessing", "true"),
                 new XElement("match", new XAttribute("url", "(.*)")),
-                new XElement("conditions",
-                    new XElement("add",
-                        new XAttribute("input", "{HTTPS}"),
-                        new XAttribute("pattern", "off"),
-                        new XAttribute("ignoreCase", "true"))),
+                conditions,
                 new XElement("action",
                     new XAttribute("type", "Redirect"),
                     new XAttribute("url", RedirectUrl),
@@ -528,7 +539,12 @@ public sealed partial class HttpsPolicyService
         parts.Add(hasRedirect ? "The MICRON HTTPS redirect rule is already present." : "No MICRON HTTPS redirect rule is present.");
 
         if (options.AddRedirect)
+        {
+            parts.Add(options.AllowAcmeHttpChallenge
+                ? "Let's Encrypt /.well-known/acme-challenge/ paths stay excluded from the redirect so renewals keep working."
+                : "All HTTP paths (including /.well-known/) will redirect to HTTPS.");
             parts.Add("The redirect needs the IIS URL Rewrite module; without it, IIS ignores the rule.");
+        }
 
         parts.Add("The current file is copied to the backup folder and read back before any write.");
         return string.Join(" ", parts);

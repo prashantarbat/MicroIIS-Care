@@ -440,7 +440,7 @@ public sealed partial class MainForm
         Notify($"Exported web-farm inventory to:\n{dlg.FileName}", "Export complete");
     }
 
-    private async void FixFarmDrift()
+    private void FixFarmDrift()
     {
         if (_farmBusy) return;
         if (!IsAdministrator())
@@ -456,66 +456,13 @@ public sealed partial class MainForm
             return;
         }
 
-        var summaryLines = string.Join("\n", plan.Take(10).Select(t =>
-            $"• {t.TargetServer} — {t.TargetSiteName} ({(string.IsNullOrWhiteSpace(t.HostName) ? t.TargetBindingInformation : t.HostName)}) → {t.RecommendedAction}"));
-        if (plan.Count > 10)
-            summaryLines += $"\n… and {plan.Count - 10} more.";
+        var servers = FarmInventoryService.ParseServerList(_farmServersBox.Text);
+        if (servers.Count == 0)
+            servers = [Environment.MachineName];
 
-        var choice = MessageBox.Show(
-            this,
-            $"Found {plan.Count} binding(s) that do not match the recommended certificate on the farm:\n\n{summaryLines}\n\n" +
-            "Click Yes to browse for a .pfx file to deploy (for CCS or local import), No to use certificates already present on the servers, or Cancel to stop.",
-            "Fix drift across servers",
-            MessageBoxButtons.YesNoCancel,
-            MessageBoxIcon.Question);
-
-        if (choice == DialogResult.Cancel)
-            return;
-
-        string? pfxPath = null;
-        string? pfxPwd = null;
-        if (choice == DialogResult.Yes)
-        {
-            using var ofd = new OpenFileDialog
-            {
-                Title = "Pick certificate (.pfx) to deploy across the farm",
-                Filter = "Certificate Files (*.pfx;*.p12)|*.pfx;*.p12"
-            };
-            if (ofd.ShowDialog(this) != DialogResult.OK)
-                return;
-            pfxPath = ofd.FileName;
-
-            using var pwdDlg = new SecurePasswordDialog("PFX Password", "Enter the certificate file password (leave empty if none):");
-            if (pwdDlg.ShowDialog(this) == DialogResult.OK)
-                pfxPwd = pwdDlg.Password is null ? "" : new System.Net.NetworkCredential("", pwdDlg.Password).Password;
-        }
-
-        _farmBusy = true;
-        UpdateActionButtons();
-        _farmState.Text = $"Aligning {plan.Count} drifted binding(s) across the farm…";
-        try
-        {
-            var res = await _farmService.RemediateDriftAsync(plan, pfxPath, pfxPwd, _iis, _backup, _ccsLatest);
-            if (IsDisposed) return;
-
-            ChangeJournalService.Record("Farm drift remediation", $"{plan.Count} binding(s)", res.Summary, string.Join(" | ", res.Details.Take(4)), res.Ok);
-            MessageBox.Show(
-                this,
-                $"{res.Summary}\n\n{string.Join("\n", res.Details)}",
-                "Farm drift update result",
-                MessageBoxButtons.OK,
-                res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-
-            _farmBusy = false;
+        using var dlg = new FarmDriftDialog(_farmService, plan, servers, _iis, _backup, _ccsLatest);
+        if (dlg.ShowDialog(this) == DialogResult.OK || dlg.Changed)
             RunFarmAudit();
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-                Refuse(ex.Message, "Farm drift fix failed");
-            _farmBusy = false;
-            if (!IsDisposed) UpdateActionButtons();
-        }
     }
 
 }

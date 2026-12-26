@@ -13,7 +13,12 @@ public sealed record AcmeOrderRequest(
     string SitePhysicalPath,
     string Email = "",
     bool UseStaging = false,
-    string FriendlyName = "");
+    string FriendlyName = "",
+    string CustomDirectoryUrl = "",
+    string EabKeyId = "",
+    string EabHmacKey = "",
+    bool UseDns01 = false,
+    Func<string, string, CancellationToken, Task<bool>>? PromptDns01Txt = null);
 
 public sealed record AcmeOrderResult(
     bool Ok,
@@ -35,7 +40,10 @@ public sealed record AcmeManagedEntry(
     bool UseStaging,
     string LastThumbprint,
     DateTimeOffset ExpiresUtc,
-    DateTimeOffset LastRenewedUtc);
+    DateTimeOffset LastRenewedUtc,
+    string CustomDirectoryUrl = "",
+    string EabKeyId = "",
+    bool UseDns01 = false);
 
 public sealed record AcmeBatchRenewResult(
     int CheckedCount,
@@ -103,22 +111,41 @@ public sealed partial class AcmeClientService
         foreach (var d in domains)
         {
             if (d.StartsWith("*.", StringComparison.Ordinal))
-                return Fail($"Wildcard domain '{d}' cannot use HTTP-01 validation; enter exact host names.", logs);
-            if (!SafeDnsHostRegex().IsMatch(d) || !d.Contains('.', StringComparison.Ordinal))
-                return Fail($"'{d}' is not a valid public DNS hostname for ACME HTTP-01.", logs);
+            {
+                if (!request.UseDns01)
+                    return Fail($"Wildcard domain '{d}' requires DNS-01 validation (enable DNS-01 under Enterprise / Wildcard options).", logs);
+
+                var baseHost = d[2..];
+                if (!SafeDnsHostRegex().IsMatch(baseHost) || !baseHost.Contains('.', StringComparison.Ordinal))
+                    return Fail($"'{d}' is not a valid wildcard DNS domain name.", logs);
+            }
+            else if (!SafeDnsHostRegex().IsMatch(d) || !d.Contains('.', StringComparison.Ordinal))
+            {
+                return Fail($"'{d}' is not a valid public DNS hostname for ACME validation.", logs);
+            }
         }
 
         var siteRoot = Environment.ExpandEnvironmentVariables((request.SitePhysicalPath ?? "").Trim());
-        if (siteRoot.Length == 0 || !Directory.Exists(siteRoot))
+        if (!request.UseDns01 && (siteRoot.Length == 0 || !Directory.Exists(siteRoot)))
             return Fail($"The IIS website folder was not found on disk: {siteRoot}", logs);
 
-        var directoryUrl = request.UseStaging ? LetsEncryptStagingDirectory : LetsEncryptProductionDirectory;
+        var customDir = (request.CustomDirectoryUrl ?? "").Trim();
+        var directoryUrl = customDir.Length > 0
+            ? customDir
+            : request.UseStaging ? LetsEncryptStagingDirectory : LetsEncryptProductionDirectory;
+
+        if (!Uri.TryCreate(directoryUrl, UriKind.Absolute, out var dirUri) || dirUri.Scheme != Uri.UriSchemeHttps)
+            return Fail("ACME Directory URL must use https://.", logs);
+
         var createdChallengeFiles = new List<string>();
         var createdDirectories = new List<string>();
 
         try
         {
-            Log($"Connecting to {(request.UseStaging ? "Let's Encrypt Staging" : "Let's Encrypt Production")} directory...");
+            var envLabel = customDir.Length > 0
+                ? $"custom ACME directory ({dirUri.Host})"
+                : request.UseStaging ? "Let's Encrypt Staging" : "Let's Encrypt Production";
+            Log($"Connecting to {envLabel}...");
             var directoryJson = await GetStringAsync(directoryUrl, cancellationToken);
             using var dirDoc = JsonDocument.Parse(directoryJson);
             var root = dirDoc.RootElement;
@@ -128,17 +155,24 @@ public sealed partial class AcmeClientService
             var newOrderUrl = ReadRequiredString(root, "newOrder");
 
             var nonce = await FetchNonceAsync(newNonceUrl, cancellationToken);
-            using var accountKey = LoadOrCreateAccountKey(request.UseStaging, Log);
+            using var accountKey = LoadOrCreateAccountKey(request.UseStaging, customDir, Log);
             var ecPub = accountKey.ExportParameters(includePrivateParameters: false);
 
             Log("Registering or loading ACME account...");
-            var accountPayloadObj = string.IsNullOrWhiteSpace(request.Email)
-                ? new Dictionary<string, object> { ["termsOfServiceAgreed"] = true }
-                : new Dictionary<string, object>
-                {
-                    ["termsOfServiceAgreed"] = true,
-                    ["contact"] = new[] { $"mailto:{request.Email.Trim()}" }
-                };
+            var accountPayloadObj = new Dictionary<string, object> { ["termsOfServiceAgreed"] = true };
+            if (!string.IsNullOrWhiteSpace(request.Email))
+                accountPayloadObj["contact"] = new[] { $"mailto:{request.Email.Trim()}" };
+
+            var eabKid = (request.EabKeyId ?? "").Trim();
+            var eabHmac = (request.EabHmacKey ?? "").Trim();
+            if (eabKid.Length > 0 || eabHmac.Length > 0)
+            {
+                if (eabKid.Length == 0 || eabHmac.Length == 0)
+                    return Fail("Both EAB Key ID and EAB HMAC Key are required when using External Account Binding.", logs);
+
+                accountPayloadObj["externalAccountBinding"] = CreateEabJwsObject(newAccountUrl, eabKid, eabHmac, ecPub);
+                Log($"Attached External Account Binding (KID: {eabKid}).");
+            }
 
             var acctResp = await PostJwsAsync(
                 newAccountUrl,
@@ -201,6 +235,7 @@ public sealed partial class AcmeClientService
                     continue;
                 }
 
+                var desiredType = request.UseDns01 ? "dns-01" : "http-01";
                 string? challengeUrl = null;
                 string? token = null;
                 if (authDoc.RootElement.TryGetProperty("challenges", out var chArr) &&
@@ -209,7 +244,7 @@ public sealed partial class AcmeClientService
                     foreach (var ch in chArr.EnumerateArray())
                     {
                         var type = ch.TryGetProperty("type", out var tEl) ? tEl.GetString() : "";
-                        if (!string.Equals(type, "http-01", StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(type, desiredType, StringComparison.OrdinalIgnoreCase))
                             continue;
                         challengeUrl = ch.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
                         token = ch.TryGetProperty("token", out var tokEl) ? tokEl.GetString() : null;
@@ -218,24 +253,41 @@ public sealed partial class AcmeClientService
                 }
 
                 if (string.IsNullOrWhiteSpace(challengeUrl) || string.IsNullOrWhiteSpace(token))
-                    return Fail($"ACME server did not offer an http-01 challenge for '{idValue}'.", logs);
+                    return Fail($"ACME server did not offer a {desiredType} challenge for '{idValue}'.", logs);
 
-                var keyAuth = ComputeHttp01KeyAuthorization(token, ecPub);
-                var writeResult = WriteHttp01ChallengeFile(siteRoot, token, keyAuth);
-                createdChallengeFiles.Add(writeResult.ChallengeFilePath);
-                if (writeResult.CreatedChallengeDir is not null)
-                    createdDirectories.Add(writeResult.CreatedChallengeDir);
-                if (writeResult.CreatedWellKnownDir is not null)
-                    createdDirectories.Add(writeResult.CreatedWellKnownDir);
+                if (request.UseDns01)
+                {
+                    var cleanDomain = idValue.StartsWith("*.", StringComparison.Ordinal) ? idValue[2..] : idValue;
+                    var recordName = $"_acme-challenge.{cleanDomain}";
+                    var txtValue = ComputeDns01TxtValue(token, ecPub);
+                    Log($"DNS-01 TXT required: {recordName} = {txtValue}");
 
-                Log($"Placed HTTP-01 challenge file for '{idValue}' at .well-known\\acme-challenge\\{token}");
+                    if (request.PromptDns01Txt is null)
+                        return Fail($"DNS-01 requires confirming TXT record {recordName} = {txtValue}.", logs);
+
+                    var confirmed = await request.PromptDns01Txt(recordName, txtValue, cancellationToken);
+                    if (!confirmed)
+                        return Fail("DNS-01 verification cancelled before TXT check.", logs);
+                }
+                else
+                {
+                    var keyAuth = ComputeHttp01KeyAuthorization(token, ecPub);
+                    var writeResult = WriteHttp01ChallengeFile(siteRoot, token, keyAuth);
+                    createdChallengeFiles.Add(writeResult.ChallengeFilePath);
+                    if (writeResult.CreatedChallengeDir is not null)
+                        createdDirectories.Add(writeResult.CreatedChallengeDir);
+                    if (writeResult.CreatedWellKnownDir is not null)
+                        createdDirectories.Add(writeResult.CreatedWellKnownDir);
+
+                    Log($"Placed HTTP-01 challenge file for '{idValue}' at .well-known\\acme-challenge\\{token}");
+                }
 
                 var trigResp = await PostJwsAsync(challengeUrl, "{}", accountKey, ecPub, kid, nonce, cancellationToken);
                 nonce = trigResp.NextNonce;
                 if (!trigResp.IsSuccess)
-                    return Fail($"Failed to start HTTP-01 verification for '{idValue}': {ExtractAcmeError(trigResp.Body)}", logs);
+                    return Fail($"Failed to start {desiredType.ToUpperInvariant()} verification for '{idValue}': {ExtractAcmeError(trigResp.Body)}", logs);
 
-                Log($"Waiting for Let's Encrypt to verify '{idValue}' on port 80...");
+                Log($"Waiting for CA to verify '{idValue}' via {desiredType.ToUpperInvariant()}...");
                 var pollAuth = await PollUntilStatusAsync(
                     authzUrl,
                     accountKey,
@@ -610,14 +662,26 @@ public sealed partial class AcmeClientService
         });
     }
 
-    private static ECDsa LoadOrCreateAccountKey(bool staging, Action<string> log)
+    private static ECDsa LoadOrCreateAccountKey(bool staging, string customDirectoryUrl, Action<string> log)
     {
         try
         {
             var dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "MicronIISSSLManager");
-            var path = Path.Combine(dir, staging ? "acme-staging-es256.key" : "acme-prod-es256.key");
+
+            string fileName;
+            if (!string.IsNullOrWhiteSpace(customDirectoryUrl))
+            {
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(customDirectoryUrl.Trim().ToLowerInvariant())))[..12];
+                fileName = $"acme-custom-{hash}-es256.key";
+            }
+            else
+            {
+                fileName = staging ? "acme-staging-es256.key" : "acme-prod-es256.key";
+            }
+
+            var path = Path.Combine(dir, fileName);
 
             if (File.Exists(path))
             {
@@ -784,8 +848,20 @@ public sealed partial class AcmeClientService
             log?.Invoke($"Renewing ACME certificate for {targetLabel}…");
 
             var worker = new AcmeClientService();
+            if (entry.UseDns01)
+            {
+                messages.Add($"Skipped {targetLabel}: DNS-01 entries require interactive DNS TXT updates.");
+                continue;
+            }
+
             var result = await worker.IssueAndInstallAsync(
-                new AcmeOrderRequest(entry.Domains, entry.SitePhysicalPath, entry.Email, entry.UseStaging),
+                new AcmeOrderRequest(
+                    entry.Domains,
+                    entry.SitePhysicalPath,
+                    entry.Email,
+                    entry.UseStaging,
+                    CustomDirectoryUrl: entry.CustomDirectoryUrl,
+                    EabKeyId: entry.EabKeyId),
                 onProgress: null,
                 cancellationToken);
 
@@ -824,5 +900,137 @@ public sealed partial class AcmeClientService
         }
 
         return new AcmeBatchRenewResult(checkedCount, renewed, failed, messages);
+    }
+
+    public static string ComputeDns01TxtValue(string token, ECParameters ecPublic)
+    {
+        var keyAuth = ComputeHttp01KeyAuthorization(token, ecPublic);
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(keyAuth));
+        return Base64UrlEncode(digest);
+    }
+
+    public static object CreateEabJwsObject(string newAccountUrl, string eabKeyId, string eabHmacKeyBase64Url, ECParameters ecPublic)
+    {
+        var hmacBytes = DecodeBase64UrlOrStandard(eabHmacKeyBase64Url);
+        var headerJson = JsonSerializer.Serialize(new
+        {
+            alg = "HS256",
+            kid = eabKeyId.Trim(),
+            url = newAccountUrl
+        });
+        var payloadJson = JsonSerializer.Serialize(new
+        {
+            crv = "P-256",
+            kty = "EC",
+            x = Base64UrlEncode(PadCoordinate(ecPublic.Q.X, 32)),
+            y = Base64UrlEncode(PadCoordinate(ecPublic.Q.Y, 32))
+        });
+
+        var protectedB64 = Base64UrlEncode(Encoding.UTF8.GetBytes(headerJson));
+        var payloadB64 = Base64UrlEncode(Encoding.UTF8.GetBytes(payloadJson));
+        var signingInput = Encoding.ASCII.GetBytes($"{protectedB64}.{payloadB64}");
+
+        using var hmac = new HMACSHA256(hmacBytes);
+        var sig = hmac.ComputeHash(signingInput);
+        return new Dictionary<string, string>
+        {
+            ["protected"] = protectedB64,
+            ["payload"] = payloadB64,
+            ["signature"] = Base64UrlEncode(sig)
+        };
+    }
+
+    public static bool RemoveManagedEntry(AcmeManagedEntry entry, string? registryPath = null)
+    {
+        var path = registryPath ?? DefaultManagedRegistryPath;
+        var list = LoadManagedEntries(path).ToList();
+        var keyDomains = string.Join(",", entry.Domains.Select(d => d.Trim().ToLowerInvariant()).OrderBy(d => d, StringComparer.Ordinal));
+        var removed = list.RemoveAll(existing =>
+            (entry.BindingInformation.Length > 0 &&
+             existing.SiteId == entry.SiteId &&
+             string.Equals(existing.BindingInformation, entry.BindingInformation, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals(
+                string.Join(",", existing.Domains.Select(d => d.Trim().ToLowerInvariant()).OrderBy(d => d, StringComparer.Ordinal)),
+                keyDomains,
+                StringComparison.OrdinalIgnoreCase));
+
+        if (removed == 0)
+            return false;
+
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllText(path, JsonSerializer.Serialize(list, JsonIndented));
+        return true;
+    }
+
+    public static async Task<(bool Ok, string Detail)> TestPort80ChallengeAsync(
+        string sitePhysicalPath,
+        string hostName,
+        CancellationToken cancellationToken = default)
+    {
+        var cleanHost = (hostName ?? "").Trim().TrimStart('*').TrimStart('.');
+        if (cleanHost.Length == 0)
+            return (false, "Enter a DNS hostname first so HTTP port 80 can be tested.");
+
+        var token = $"micron-check-{Guid.NewGuid():N}";
+        var expectedBody = $"ok-{token}";
+        (string FilePath, string? CreatedChallengeDir, string? CreatedWellKnownDir)? written = null;
+
+        try
+        {
+            written = WriteHttp01ChallengeFile(sitePhysicalPath, token, expectedBody);
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+
+            var url = $"http://{cleanHost}/.well-known/acme-challenge/{token}";
+            using var resp = await client.GetAsync(url, cancellationToken);
+            if ((int)resp.StatusCode is >= 300 and < 400)
+            {
+                var location = resp.Headers.Location?.ToString() ?? "";
+                return (false,
+                    $"Port 80 returned redirect {(int)resp.StatusCode} -> {location}. " +
+                    "Enable 'Keep /.well-known/acme-challenge/ on HTTP' in HTTP Coverage / HSTS settings so HTTP-01 works.");
+            }
+
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"HTTP GET {url} returned status {(int)resp.StatusCode} ({resp.ReasonPhrase}).");
+
+            var body = (await resp.Content.ReadAsStringAsync(cancellationToken)).Trim();
+            return string.Equals(body, expectedBody, StringComparison.Ordinal)
+                ? (true, $"OK: {url} returned HTTP 200 with exact challenge content.")
+                : (false, $"HTTP GET {url} returned HTTP 200, but body did not match expected probe content.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not reach http://{cleanHost}/.well-known/acme-challenge/: {ex.Message}");
+        }
+        finally
+        {
+            if (written is { } w)
+            {
+                CleanupHttp01ChallengeFile(w.FilePath);
+                try
+                {
+                    if (w.CreatedChallengeDir is not null && Directory.Exists(w.CreatedChallengeDir) && Directory.GetFileSystemEntries(w.CreatedChallengeDir).Length == 0)
+                        Directory.Delete(w.CreatedChallengeDir, false);
+                    if (w.CreatedWellKnownDir is not null && Directory.Exists(w.CreatedWellKnownDir) && Directory.GetFileSystemEntries(w.CreatedWellKnownDir).Length == 0)
+                        Directory.Delete(w.CreatedWellKnownDir, false);
+                }
+                catch
+                {
+                    // Best effort cleanup.
+                }
+            }
+        }
+    }
+
+    private static byte[] DecodeBase64UrlOrStandard(string input)
+    {
+        var normalized = input.Trim().Replace('-', '+').Replace('_', '/');
+        var pad = (4 - normalized.Length % 4) % 4;
+        if (pad > 0)
+            normalized += new string('=', pad);
+        return Convert.FromBase64String(normalized);
     }
 }

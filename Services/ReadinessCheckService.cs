@@ -200,9 +200,9 @@ public sealed class ReadinessCheckService
         {
             return new ReadinessCheck(
                 "External ACME client",
-                "Warning",
-                "No client executable is configured.",
-                "Select the installed wacs.exe or Certify executable in Settings if ACME renewal is needed.");
+                "Ready",
+                "Built-in C# ACME v2 (Let's Encrypt) is ready out of the box; no external wacs.exe/Certify binary configured.",
+                "Optional: select wacs.exe or Certify.exe in Settings only if you use external handoff automation.");
         }
 
         try

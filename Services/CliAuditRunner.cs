@@ -351,16 +351,13 @@ public static class CliAuditRunner
 
         if (!string.IsNullOrWhiteSpace(webhook))
         {
-            var sent = PostWebhookAsync(webhook, new
-            {
-                MachineName = Environment.MachineName,
-                GeneratedUtc = DateTime.UtcNow,
-                Critical = criticalCount,
-                Warnings = warnCount,
-                RenewalsDue = dueRenewals,
-                MissingIisPatches = patchResult.MissingCount,
-                Findings = detailedFindings.Select(f => new { f.Severity, f.Category, f.Target, f.Message })
-            }).GetAwaiter().GetResult();
+            var sent = PostWebhookAsync(webhook, BuildWebhookPayload(
+                Environment.MachineName,
+                criticalCount,
+                warnCount,
+                dueRenewals,
+                patchResult.MissingCount,
+                detailedFindings)).GetAwaiter().GetResult();
 
             // Do not echo the URL: it often carries a token.
             Console.WriteLine(sent
@@ -372,6 +369,39 @@ public static class CliAuditRunner
             return 2;
 
         return 0;
+    }
+
+    public static object BuildWebhookPayload(
+        string machineName,
+        int critical,
+        int warnings,
+        int renewalsDue,
+        int missingIisPatches,
+        IReadOnlyList<HealthFinding> findings)
+    {
+        var state = critical > 0 || missingIisPatches > 0 ? "Action needed" : warnings > 0 ? "Attention" : "Healthy";
+        var summaryText =
+            $"[{state}] MICRO-ISS-Manager ({machineName}): {critical} urgent, {warnings} warning(s), " +
+            $"{renewalsDue} renewal(s) due, {missingIisPatches} missing IIS patch(es).";
+
+        if (findings.Count > 0)
+        {
+            var top = string.Join("; ", findings.Take(3).Select(f => $"{f.Category}: {f.Target}"));
+            summaryText += $" Top items: {top}";
+        }
+
+        return new
+        {
+            title = $"MICRO-ISS-Manager Audit — {machineName}",
+            text = summaryText,
+            MachineName = machineName,
+            GeneratedUtc = DateTime.UtcNow,
+            Critical = critical,
+            Warnings = warnings,
+            RenewalsDue = renewalsDue,
+            MissingIisPatches = missingIisPatches,
+            Findings = findings.Select(f => new { f.Severity, f.Category, f.Target, f.Message })
+        };
     }
 
     /// <summary>Posts the audit summary as JSON. Returns false when the endpoint did not accept it.</summary>

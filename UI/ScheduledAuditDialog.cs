@@ -19,7 +19,8 @@ public sealed class ScheduledAuditDialog : Form
     private readonly CheckBox _tlsAudit = new() { Text = "Check TLS 1.0–1.3 cipher safety (--tls-audit)", Checked = false, AutoSize = true };
     private readonly CheckBox _renewAcme = new() { Text = "Auto-renew expiring Let's Encrypt certificates (--renew-acme)", Checked = false, AutoSize = true };
     private readonly CheckBox _failWarn = new() { Text = "Flag expiring certificates & warnings (--fail-on-warn)", Checked = true, AutoSize = true };
-    private readonly TextBox _webhook = new() { Width = 440, PlaceholderText = "Optional Teams/Slack/HTTP webhook URL (https://...)" };
+    private readonly TextBox _webhook = new() { Width = 360, PlaceholderText = "Optional Teams/Slack/HTTP webhook URL (https://...)" };
+    private readonly Button _testWebhookBtn = new() { Text = "Send Test Alert" };
 
     public ScheduledAuditDialog(bool isAdministrator)
     {
@@ -78,7 +79,13 @@ public sealed class ScheduledAuditDialog : Form
         optsPanel.Controls.Add(_renewAcme);
         optsPanel.Controls.Add(_failWarn);
         AddRow(layout, 4, "What to check:", optsPanel);
-        AddRow(layout, 5, "Alert URL:", _webhook);
+
+        GridHelper.StyleButton(_testWebhookBtn, minWidth: 115);
+        _testWebhookBtn.Click += async (_, _) => await TestWebhookAsync();
+        var webhookRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        webhookRow.Controls.Add(_webhook);
+        webhookRow.Controls.Add(_testWebhookBtn);
+        AddRow(layout, 5, "Alert URL:", webhookRow);
 
         var saveBtn = new Button { Text = "Turn On / Update Schedule", Enabled = _isAdmin };
         var removeBtn = new Button { Text = "Turn Off Schedule", Enabled = _isAdmin };
@@ -110,6 +117,51 @@ public sealed class ScheduledAuditDialog : Form
         _status.Text = current.Exists
             ? $"Scheduled task '{ScheduledTaskService.DefaultTaskName}' is {(current.Enabled ? "ON" : "DISABLED")}. Next run: {current.NextRunDisplay} • Last run: {current.LastRunDisplay}."
             : "Automatic daily checks are currently OFF." + (_isAdmin ? "" : " Restart as administrator to turn them on.");
+
+        if (current.Exists)
+        {
+            _daily.Checked = current.IsDaily;
+            _weekly.Checked = !current.IsDaily;
+            _hour.Value = Math.Clamp(current.Hour, 0, 23);
+            _minute.Value = Math.Clamp(current.Minute, 0, 59);
+
+            var parsed = ScheduledTaskService.ParseAuditArguments(current.ArgumentsDisplay);
+            _probeTls.Checked = parsed.IncludeTlsProbe;
+            _tlsAudit.Checked = parsed.IncludeTlsAudit;
+            _renewAcme.Checked = parsed.AutoRenewAcme;
+            _failWarn.Checked = parsed.FailOnWarning;
+            _webhook.Text = parsed.WebhookUrl;
+        }
+    }
+
+    private async Task TestWebhookAsync()
+    {
+        var url = _webhook.Text.Trim();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            MessageBox.Show(this, "Enter a valid http:// or https:// webhook URL first.", "Webhook URL needed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _testWebhookBtn.Enabled = false;
+        try
+        {
+            var payload = CliAuditRunner.BuildWebhookPayload(Environment.MachineName, 0, 1, 0, 0,
+                [new Models.HealthFinding { Severity = "Warning", Category = "Test Alert", Target = Environment.MachineName, Message = "Sample webhook alert from MICRO-ISS-Manager." }]);
+            var ok = await CliAuditRunner.PostWebhookAsync(url, payload);
+            MessageBox.Show(
+                this,
+                ok ? "Test alert accepted cleanly by the webhook endpoint." : "Webhook endpoint did not accept the test alert (check URL, firewall, or proxy).",
+                ok ? "Test alert sent" : "Test alert failed",
+                MessageBoxButtons.OK,
+                ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _testWebhookBtn.Enabled = true;
+        }
     }
 
     private void OnSave()

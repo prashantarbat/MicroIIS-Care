@@ -305,6 +305,8 @@ public sealed partial class MainForm : Form
         viewMenu.DropDownItems.Add(MakeMenuItem("&7. Other servers (advanced)", Keys.Control | Keys.D7, (_, _) => _tabs.SelectedTab = _farmTab));
         viewMenu.DropDownItems.Add(MakeMenuItem("&8. Unsafe web addresses (advanced)", Keys.Control | Keys.D8, (_, _) => _tabs.SelectedTab = _coverageTab));
         viewMenu.DropDownItems.Add(new ToolStripSeparator());
+        viewMenu.DropDownItems.Add(MakeMenuItem("&Quick Launch Commands…", Keys.Control | Keys.K, (_, _) => OpenCommandPalette()));
+        viewMenu.DropDownItems.Add(new ToolStripSeparator());
         viewMenu.DropDownItems.Add(MakeMenuItem("Topology &Health Findings…", Keys.F8, (_, _) => ShowHealthFindings()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify TLS (&SNI) — All Bindings", Keys.None, (_, _) => VerifyTlsAll()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify &Selected Binding", Keys.None, (_, _) => VerifySelectedBinding()));
@@ -641,6 +643,12 @@ public sealed partial class MainForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.K))
+        {
+            OpenCommandPalette();
+            return true;
+        }
+
         if (keyData == (Keys.Control | Keys.F) &&
             _tabs.SelectedTab is { } active &&
             _tabFilters.TryGetValue(active, out var filterBox))
@@ -1638,5 +1646,41 @@ public sealed partial class MainForm : Form
         dlg.ShowDialog(this);
         if (dlg.AnyChangeApplied)
             RefreshData();
+    }
+
+    private void OpenCommandPalette()
+    {
+        var commands = new List<QuickCommand>
+        {
+            new("Check IIS Security Patches & Install Updates…", "Security", "cve cvss windows update patch msu", OpenIisPatchCheck),
+            new("Add or Replace a Certificate (3-Step Wizard)…", "Certificates", "pfx wizard install ssl", () => OpenEasyCertificateWizard()),
+            new("Get Free Let's Encrypt / ACME Certificate…", "Certificates", "acme dns-01 http-01 eab free cert", () => OpenAcmeDialog()),
+            new("Create Self-Signed Test Certificate…", "Certificates", "self signed test localhost san", () => OpenCreateSelfSignedDialog()),
+            new("Fix a Problem Step by Step…", "Home", "guided assistant help broken ssl", OpenGuidedAssistant),
+            new("Problems List (Findings)…", "Diagnostics", "findings errors warnings issues", ShowHealthFindings),
+            new("Verify TLS Live (All Websites)", "Diagnostics", "tls sni handshake verify probe", VerifyTlsAll),
+            new("Check External Reachability (DNS / Firewall / TLS)…", "Diagnostics", "dns port 443 firewall nat external", OpenExternalReachabilityCheck),
+            new("Apply Recommended Server Security Pack…", "Hardening", "tls schannel cis recommended pack", OpenServerSafetyPreset),
+            new("CIS IIS 10 Hardening Checklist…", "Hardening", "cis benchmark applicationhost config", OpenCisChecklist),
+            new("Harden TLS / Cipher Suites (SCHANNEL)…", "Hardening", "tls 1.2 1.3 cipher rc4 schannel", OpenTlsHardening),
+            new("Automatic Daily Audits & ACME Auto-Renewal…", "Automation", "task scheduler cron renew-acme webhook", OpenScheduledAuditDialog),
+            new("Saved Baseline & Drift…", "Diagnostics", "baseline drift snapshot compare", OpenBaselineDrift),
+            new("View Change Journal…", "Audit", "journal log history audit sha256", ShowChangeJournal),
+            new("Export Compliance Report / Diagnostics Bundle…", "Export", "csv html json zip report bundle", ExportReport),
+            new("Run System Readiness Check…", "Help", "readiness admin iis permissions", RunReadinessCheck),
+            new("Toggle Demo / Practice Mode", "View", "demo sample practice mode", ToggleDemoMode),
+            new("Switch Simple View / IT Pro View", "View", "easy simple pro mode tabs", ToggleViewMode),
+            new("Check Websites Now (Refresh IIS)", "Actions", "refresh scan iis f5", RefreshData),
+            new("Open Tab: Home", "Navigation", "home overview dashboard", () => _tabs.SelectedTab = _homeTab),
+            new("Open Tab: Secure Websites (HTTPS Bindings)", "Navigation", "bindings sites ports sni", () => _tabs.SelectedTab = _bindTab),
+            new("Open Tab: Expiring Soon (Renewals)", "Navigation", "renewals expiring handoff", () => _tabs.SelectedTab = _renewalTab),
+            new("Open Tab: Undo a Change (Backups)", "Navigation", "backups rollback undo restore", () => _tabs.SelectedTab = _backupTab),
+            new("Open Tab: Other Servers (Farm)", "Navigation", "farm multi server drift", () => _tabs.SelectedTab = _farmTab),
+            new("Open Help & Documentation…", "Help", "help f1 manual docs", () => ShowHelp(HelpTopicKey.Overview))
+        };
+
+        using var dlg = new CommandPaletteDialog(commands);
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+            dlg.SelectedCommand?.Execute();
     }
 }

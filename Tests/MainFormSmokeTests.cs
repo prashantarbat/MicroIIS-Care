@@ -135,6 +135,21 @@ public sealed class MainFormSmokeTests
                     isAdministrator: false);
                 _ = acmeDlg.Handle;
 
+                using var paletteDlg = new CommandPaletteDialog(
+                    [new QuickCommand("Test Command", "Test", "sample", () => { })]);
+                _ = paletteDlg.Handle;
+
+                using var farmDriftDlg = new FarmDriftDialog(
+                    new MicronIISSSLManager.Services.FarmInventoryService(),
+                    [new MicronIISSSLManager.Services.FarmInventoryService.FarmDriftTarget(
+                        "HOST:shop.example|443", "Shop", "shop.example", "*:443:shop.example",
+                        "WEB01", "AAAA", "2027-01-01", "WEB02", "Shop", "*:443:shop.example", "BBBB", "SNI", false, "Update IIS binding")],
+                    ["WEB01", "WEB02"],
+                    new MicronIISSSLManager.Services.IisService(),
+                    new MicronIISSSLManager.Services.BackupService(),
+                    new CcsState());
+                _ = farmDriftDlg.Handle;
+
                 var demoModeField = form.GetType().GetField("_demoMode", flags)!;
                 var bindingRowsField = form.GetType().GetField("_bindingRows", flags)!;
                 var toggleDemo = form.GetType().GetMethod("ToggleDemoMode", flags)!;

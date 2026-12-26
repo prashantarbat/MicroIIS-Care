@@ -514,6 +514,50 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Equal(2, loaded.Count);
         Assert.True(AcmeClientService.IsRenewalDue(loaded.Single(e => e.SiteId == 1), Array.Empty<BindingRecord>(), 30, now));
         Assert.False(AcmeClientService.IsRenewalDue(loaded.Single(e => e.SiteId == 2), Array.Empty<BindingRecord>(), 30, now));
+
+        Assert.True(AcmeClientService.RemoveManagedEntry(dueSoon, registryPath));
+        Assert.Single(AcmeClientService.LoadManagedEntries(registryPath));
+    }
+
+    [Fact]
+    public void AcmeClientServiceBuildsEabJwsAndDns01TxtRecordValues()
+    {
+        using var ecdsa = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var pub = ecdsa.ExportParameters(false);
+
+        var txt = AcmeClientService.ComputeDns01TxtValue("dns_token_01", pub);
+        Assert.Equal(43, txt.Length); // SHA-256 base64url without padding is always 43 chars.
+
+        var hmacKey = AcmeClientService.Base64UrlEncode(new byte[32]);
+        var eab = (Dictionary<string, string>)AcmeClientService.CreateEabJwsObject(
+            "https://acme.enterprise.local/new-account",
+            "kid-123",
+            hmacKey,
+            pub);
+
+        Assert.Contains("protected", eab.Keys);
+        Assert.Contains("payload", eab.Keys);
+        Assert.Contains("signature", eab.Keys);
+    }
+
+    [Fact]
+    public void ScheduledTaskServiceParsesSavedArgumentsAndWebhookPayloadIncludesChatText()
+    {
+        var args = "--audit --tls --tls-audit --renew-acme --fail-on-warn --webhook \"https://hooks.slack.com/services/a/b\"";
+        var parsed = ScheduledTaskService.ParseAuditArguments(args);
+        Assert.True(parsed.IncludeTlsProbe);
+        Assert.True(parsed.IncludeTlsAudit);
+        Assert.True(parsed.AutoRenewAcme);
+        Assert.True(parsed.FailOnWarning);
+        Assert.Equal("https://hooks.slack.com/services/a/b", parsed.WebhookUrl);
+
+        var payloadJson = System.Text.Json.JsonSerializer.Serialize(
+            CliAuditRunner.BuildWebhookPayload("WEB01", 1, 2, 1, 0,
+                [new HealthFinding { Severity = "Critical", Category = "Expired cert", Target = "Shop", Message = "Expired" }]));
+        using var doc = System.Text.Json.JsonDocument.Parse(payloadJson);
+        Assert.Contains("MICRO-ISS-Manager (WEB01)", doc.RootElement.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal(1, doc.RootElement.GetProperty("Critical").GetInt32());
+        Assert.Equal(2, doc.RootElement.GetProperty("Warnings").GetInt32());
     }
 
     public void Dispose()

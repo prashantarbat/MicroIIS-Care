@@ -182,6 +182,8 @@ public sealed partial class MainForm
             _toolTip.SetToolTip(_mappingState, _mappingState.Text);
 
             _status.Text = Summarize(discovery, rows);
+            if (!_demoMode && _iisDiscoveryAvailable)
+                UpdateLastCheckDelta(discovery);
             if (_resumeState is not null && !_resumeApplied)
                 ApplyResumeState();
             UpdateActionButtons();
@@ -511,6 +513,58 @@ public sealed partial class MainForm
         ApplyRenewalFilter();
         _renewalState.Text = RenewalService.Describe(_renewalRows, _settings.RenewalWindowDays);
         _toolTip.SetToolTip(_renewalState, _renewalState.Text);
+    }
+
+    private void UpdateLastCheckDelta(DiscoveryResult discovery)
+    {
+        try
+        {
+            var appFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "MICRON",
+                "IIS-SSL-Manager");
+            var latestPath = Path.Combine(appFolder, "last-check-state.json");
+            var prevPath = Path.Combine(appFolder, "previous-check-state.json");
+
+            var latestSvc = new BaselineService(latestPath);
+            var (prevSnapshot, _) = latestSvc.Load();
+            var currentSnapshot = latestSvc.Capture(
+                discovery.Bindings,
+                discovery.PlainHttpBindings,
+                discovery.Mappings.Mappings,
+                discovery.Ccs);
+
+            if (prevSnapshot is not null)
+            {
+                var diff = latestSvc.Compare(
+                    prevSnapshot,
+                    discovery.Bindings,
+                    discovery.PlainHttpBindings,
+                    discovery.Mappings.Mappings,
+                    discovery.Ccs);
+
+                _lastCheckDeltaCount = diff.Rows.Count;
+                _lastCheckDeltaText = diff.Rows.Count == 0
+                    ? "No changes since your last check"
+                    : $"{diff.Rows.Count} change(s) since your last check \u2014 View\u2026";
+                _lastCheckPreviousPath = prevPath;
+                if (diff.Rows.Count > 0)
+                    _ = new BaselineService(prevPath).Save(prevSnapshot);
+            }
+            else
+            {
+                _lastCheckDeltaCount = 0;
+                _lastCheckDeltaText = "First check recorded for change comparison";
+                _lastCheckPreviousPath = "";
+            }
+
+            _ = latestSvc.Save(currentSnapshot);
+            UpdateDashboard();
+        }
+        catch
+        {
+            // Non-fatal if %ProgramData% cannot be written.
+        }
     }
 
     private void RefreshHealthFindings()

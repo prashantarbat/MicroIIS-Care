@@ -750,6 +750,43 @@ public sealed partial class FarmInventoryService
         doc.Save(configPath);
     }
 
+    public static string SummarizeRemoteTlsParity(IReadOnlyList<string> servers)
+    {
+        if (servers.Count == 0)
+            return "TLS parity: no servers audited yet.";
+
+        var notes = new List<string>();
+        foreach (var server in servers.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var hklm = IsLocalServer(server)
+                    ? RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
+                    : RegistryKey.OpenRemoteBaseKey(RegistryHive.LocalMachine, server, RegistryView.Registry64);
+
+                var tls12 = ReadProtocolEnabled(hklm, "TLS 1.2");
+                var tls10 = ReadProtocolEnabled(hklm, "TLS 1.0");
+                notes.Add($"{server}: TLS 1.2={tls12}, TLS 1.0={tls10}");
+            }
+            catch
+            {
+                notes.Add($"{server}: TLS registry unreachable");
+            }
+        }
+
+        return "Server TLS policy parity — " + string.Join("  |  ", notes);
+    }
+
+    private static string ReadProtocolEnabled(RegistryKey hklm, string protocol)
+    {
+        using var key = hklm.OpenSubKey($@"SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\{protocol}\Server", false);
+        if (key is null) return "default";
+        var enabled = key.GetValue("Enabled");
+        if (enabled is int e)
+            return e == 0 ? "OFF" : "ON";
+        return "default";
+    }
+
     private static string ExtractPort(string bindingInfo)
     {
         var last = bindingInfo.LastIndexOf(':');

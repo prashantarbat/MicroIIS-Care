@@ -64,6 +64,33 @@ jobs:
           path: artifacts
           if-no-files-found: ignore
 
+  portable-release:
+    needs: unit-tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish single-file win-x64 executable
+        run: >
+          dotnet publish .\MicronIISSSLManager.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:EnablePortableRids=true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o publish-win-x64
+
+      - name: Upload portable executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MICRO-ISS-Manager-win-x64
+          path: publish-win-x64\MICRO-ISS-Manager.exe
+
   iis-lab:
     runs-on: [self-hosted, windows, iis-lab]
     timeout-minutes: 30

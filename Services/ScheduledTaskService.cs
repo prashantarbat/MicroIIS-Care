@@ -20,7 +20,10 @@ public sealed record ScheduledAuditStatus(
     string NextRunDisplay,
     string LastRunDisplay,
     string ArgumentsDisplay,
-    string Error);
+    string Error,
+    bool IsDaily = true,
+    int Hour = 8,
+    int Minute = 0);
 
 internal interface IScheduledTaskBackend
 {
@@ -62,6 +65,52 @@ public sealed class ScheduledTaskService
             args.Add($"\"{trimmed}\"");
         }
         return string.Join(" ", args);
+    }
+
+    public static (bool IncludeTlsProbe, bool IncludeTlsAudit, bool AutoRenewAcme, bool FailOnWarning, string WebhookUrl) ParseAuditArguments(string arguments)
+    {
+        if (string.IsNullOrWhiteSpace(arguments))
+            return (true, false, false, true, "");
+
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+        foreach (var ch in arguments)
+        {
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (!inQuotes && char.IsWhiteSpace(ch))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+                continue;
+            }
+            current.Append(ch);
+        }
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+
+        var includeTls = tokens.Any(t => t.Equals("--tls", StringComparison.OrdinalIgnoreCase));
+        var includeAudit = tokens.Any(t => t.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
+        var renewAcme = tokens.Any(t => t.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase));
+        var failOnWarn = tokens.Any(t => t.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
+        var webhook = "";
+        for (var i = 0; i < tokens.Count - 1; i++)
+        {
+            if (tokens[i].Equals("--webhook", StringComparison.OrdinalIgnoreCase))
+            {
+                webhook = tokens[i + 1];
+                break;
+            }
+        }
+
+        return (includeTls, includeAudit, renewAcme, failOnWarn, webhook);
     }
 
     public ScheduledAuditStatus Inspect(string taskName = DefaultTaskName) =>
@@ -115,7 +164,30 @@ internal sealed class ComTaskSchedulerBackend : IScheduledTaskBackend
                 args = Convert.ToString(GetProp(action, "Arguments")) ?? "";
             }
 
-            return new ScheduledAuditStatus(true, enabled, nextRun, lastRun, args, "");
+            var isDaily = true;
+            var hour = 8;
+            var minute = 0;
+            try
+            {
+                var triggers = GetProp(def, "Triggers");
+                if (Convert.ToInt32(GetProp(triggers, "Count")) > 0)
+                {
+                    var trigger = GetProp(triggers, "Item", 1);
+                    isDaily = Convert.ToInt32(GetProp(trigger, "Type")) != 3;
+                    var boundary = Convert.ToString(GetProp(trigger, "StartBoundary")) ?? "";
+                    if (DateTimeOffset.TryParse(boundary, out var parsedStart))
+                    {
+                        hour = parsedStart.Hour;
+                        minute = parsedStart.Minute;
+                    }
+                }
+            }
+            catch
+            {
+                // Keep default schedule display if custom trigger properties are unavailable.
+            }
+
+            return new ScheduledAuditStatus(true, enabled, nextRun, lastRun, args, "", isDaily, hour, minute);
         }
         catch (Exception ex) when (ex is TargetInvocationException or COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
         {

@@ -68,6 +68,22 @@ public sealed class HttpsPolicyServiceTests
         Assert.Contains(written.Descendants("add"), e => (string?)e.Attribute("name") == "X-App");
         Assert.Contains(written.Descendants("add"), e => (string?)e.Attribute("value") == "index.html");
         Assert.Contains(written.Descendants("add"), e => (string?)e.Attribute("name") == HttpsPolicyService.HstsHeaderName);
+        Assert.Contains(written.Descendants("conditions").Elements("add"),
+            e => (string?)e.Attribute("input") == "{REQUEST_URI}" &&
+                 (string?)e.Attribute("pattern") == @"^/\.well-known/acme-challenge/" &&
+                 (string?)e.Attribute("negate") == "true");
+    }
+
+    [Fact]
+    public void RedirectCanOptOutOfAcmeChallengeExclusion()
+    {
+        using var folder = new TempFolder();
+        var service = new HttpsPolicyService();
+        var noExclusion = new HttpsPolicyOptions(AddHsts: false, AddRedirect: true, AllowAcmeHttpChallenge: false);
+
+        var preview = service.Inspect("Portal", folder.Site, noExclusion);
+        Assert.True(preview.Ok, preview.Error);
+        Assert.DoesNotContain("acme-challenge", preview.UpdatedText, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

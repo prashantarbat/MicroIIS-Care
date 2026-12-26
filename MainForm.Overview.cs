@@ -13,6 +13,17 @@ public sealed partial class MainForm
     private readonly Label _dashboardRenewals = new();
     private readonly Label _dashboardCertificates = new();
     private readonly Label _dashboardActivity = new();
+    private readonly LinkLabel _lastCheckDeltaLink = new()
+    {
+        AutoSize = true,
+        Visible = false,
+        Margin = new Padding(14, 9, 4, 4),
+        Font = new Font("Segoe UI", 9.5f),
+        LinkBehavior = LinkBehavior.HoverUnderline
+    };
+    private int _lastCheckDeltaCount;
+    private string _lastCheckDeltaText = "";
+    private string _lastCheckPreviousPath = "";
     private readonly TableLayoutPanel _dashboardPatchCard = new();
     private readonly Label _dashboardPatchDescription = new();
     private readonly Label _dashboardPatchStatus = new();
@@ -313,6 +324,18 @@ public sealed partial class MainForm
                 ? "Hide IT details & full list \u25B4"
                 : "Show IT details & full list \u25BE";
         };
+        _lastCheckDeltaLink.LinkClicked += (_, _) => OpenLastCheckDelta();
+        var detailsToggleRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            BackColor = Color.White,
+            Margin = new Padding(0, 4, 0, 4)
+        };
+        detailsToggleRow.Controls.Add(_homeDetailsToggle);
+        detailsToggleRow.Controls.Add(_lastCheckDeltaLink);
 
         var metrics = new FlowLayoutPanel
         {
@@ -445,7 +468,7 @@ public sealed partial class MainForm
         content.Controls.Add(_websiteCardsFlow, 0, 3);
         content.Controls.Add(tasksHeading, 0, 4);
         content.Controls.Add(workflows, 0, 5);
-        content.Controls.Add(_homeDetailsToggle, 0, 6);
+        content.Controls.Add(detailsToggleRow, 0, 6);
         content.Controls.Add(_homeDetailsPanel, 0, 7);
 
         scroll.Controls.Add(content);
@@ -540,6 +563,29 @@ public sealed partial class MainForm
                 : "Nothing needs your attention. Everything checked looks fine.";
 
         UpdatePatchFeature();
+
+        if (!string.IsNullOrWhiteSpace(_lastCheckDeltaText) && !_demoMode)
+        {
+            _lastCheckDeltaLink.Text = _lastCheckDeltaText;
+            _lastCheckDeltaLink.LinkColor = _lastCheckDeltaCount > 0 ? Color.FromArgb(180, 83, 9) : Color.FromArgb(22, 101, 52);
+            _lastCheckDeltaLink.LinkArea = _lastCheckDeltaCount > 0 ? new LinkArea(0, _lastCheckDeltaText.Length) : new LinkArea(0, 0);
+            _lastCheckDeltaLink.Visible = true;
+        }
+        else
+        {
+            _lastCheckDeltaLink.Visible = false;
+        }
+    }
+
+    private void OpenLastCheckDelta()
+    {
+        if (_lastCheckDeltaCount <= 0 || string.IsNullOrWhiteSpace(_lastCheckPreviousPath) || !File.Exists(_lastCheckPreviousPath))
+            return;
+
+        using var dlg = new BaselineDriftDialog(
+            () => new BaselineCurrentState(_bindingRows, _plainHttpRows, _rawMappings, _ccsLatest),
+            new BaselineService(_lastCheckPreviousPath));
+        dlg.ShowDialog(this);
     }
 
     private void RebuildWebsiteCards()
