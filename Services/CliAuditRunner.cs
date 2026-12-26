@@ -28,7 +28,8 @@ public static class CliAuditRunner
 
     public static int Run(string[] args)
     {
-        AttachConsole(-1);
+        if (!Console.IsOutputRedirected && !Console.IsErrorRedirected)
+            AttachConsole(-1);
 
         if (args.Any(a => a.Equals("--help", StringComparison.OrdinalIgnoreCase) || a.Equals("-h", StringComparison.OrdinalIgnoreCase)))
         {

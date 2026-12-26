@@ -56,19 +56,20 @@ set "APP_EXE="
 if exist "%REPO_ROOT%\bin\Release\net10.0-windows\MicroIIS-Care.exe" set "APP_EXE=%REPO_ROOT%\bin\Release\net10.0-windows\MicroIIS-Care.exe"
 if "%APP_EXE%"=="" if exist "%REPO_ROOT%\publish\MicroIIS-Care.exe" set "APP_EXE=%REPO_ROOT%\publish\MicroIIS-Care.exe"
 
-set "EXTRA_ARGS="
-if not "%ORG%"=="" set "EXTRA_ARGS=!EXTRA_ARGS! --org "%ORG%""
-if "%MACHINE_STORE%"=="1" set "EXTRA_ARGS=!EXTRA_ARGS! --machine"
-if "%OVERWRITE%"=="1" set "EXTRA_ARGS=!EXTRA_ARGS! --overwrite"
-if "%EXPORT_PFX%"=="1" set "EXTRA_ARGS=!EXTRA_ARGS! --pfx "%OUT_DIR%\MicroIIS-Care-CodeSign.pfx""
+set "MACHINE_FLAG="
+if "%MACHINE_STORE%"=="1" set "MACHINE_FLAG=--machine"
+set "OVERWRITE_FLAG="
+if "%OVERWRITE%"=="1" set "OVERWRITE_FLAG=--overwrite"
+set "PFX_ARGS="
+if "%EXPORT_PFX%"=="1" set PFX_ARGS=--pfx "%OUT_DIR%\MicroIIS-Care-CodeSign.pfx"
 
 set "TMP_OUT=%OUT_DIR%\codesign-create.tmp"
 if exist "%TMP_OUT%" del /q "%TMP_OUT%" >nul 2>&1
 
 if not "%APP_EXE%"=="" (
-    "%APP_EXE%" --create-codesign-cert --cn "%CN%" --algo "%ALGO%" --days "%DAYS%" --cer "%CER_FILE%" %EXTRA_ARGS% > "%TMP_OUT%"
+    start "" /b /wait "%APP_EXE%" --create-codesign-cert --cn "%CN%" --org "%ORG%" --algo "%ALGO%" --days "%DAYS%" --cer "%CER_FILE%" %MACHINE_FLAG% %OVERWRITE_FLAG% %PFX_ARGS% > "%TMP_OUT%"
 ) else (
-    dotnet run --project "%REPO_ROOT%\MicronIISSSLManager.csproj" -c Release -- --create-codesign-cert --cn "%CN%" --algo "%ALGO%" --days "%DAYS%" --cer "%CER_FILE%" %EXTRA_ARGS% > "%TMP_OUT%"
+    dotnet run --project "%REPO_ROOT%\MicronIISSSLManager.csproj" -c Release -- --create-codesign-cert --cn "%CN%" --org "%ORG%" --algo "%ALGO%" --days "%DAYS%" --cer "%CER_FILE%" %MACHINE_FLAG% %OVERWRITE_FLAG% %PFX_ARGS% > "%TMP_OUT%"
 )
 if errorlevel 1 (
     if exist "%TMP_OUT%" type "%TMP_OUT%" & del /q "%TMP_OUT%" >nul 2>&1
