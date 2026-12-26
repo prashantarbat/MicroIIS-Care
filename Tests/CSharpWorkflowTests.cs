@@ -692,6 +692,15 @@ public sealed class CSharpWorkflowTests : IDisposable
 
         var cbsMsg = WindowsUpdatePatchInstaller.FormatWuaResultError("installation", 4, unchecked((int)0x800F0922));
         Assert.Contains("0x800F0922", cbsMsg, StringComparison.Ordinal);
+
+        var timeoutSession = new ThrowingFakeUpdateSession(
+            new System.Reflection.TargetInvocationException(
+                new System.Runtime.InteropServices.COMException("Request timeout", unchecked((int)0x8024401C))));
+        var timeoutInstaller = new WindowsUpdatePatchInstaller(timeoutSession, () => true, (_, _, _, _, _) => { });
+        var timeoutRes = await timeoutInstaller.ScanAndInstallAsync(["KB5143584"], forceAllPendingSecurityUpdates: false);
+        Assert.False(timeoutRes.Ok);
+        Assert.Contains("0x8024401C", timeoutRes.Error, StringComparison.Ordinal);
+        Assert.Contains(".msu", timeoutRes.Error, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -1465,6 +1474,15 @@ public sealed class CSharpWorkflowTests : IDisposable
             _cts.Cancel();
             return (5, false, "Cancelled.");
         }
+    }
+
+    private sealed class ThrowingFakeUpdateSession : IWindowsUpdateSession
+    {
+        private readonly Exception _ex;
+        public ThrowingFakeUpdateSession(Exception ex) => _ex = ex;
+        public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates() => throw _ex;
+        public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+            IReadOnlyList<WindowsUpdateCandidate> candidates, IProgress<string>? progress) => (4, false, "");
     }
 
     public void Dispose()

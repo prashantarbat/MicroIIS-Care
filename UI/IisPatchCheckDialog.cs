@@ -241,6 +241,10 @@ public sealed class IisPatchCheckDialog : Form
             _result = _service.Check();
             ShowResult();
         }
+        catch (Exception ex) when (!IsDisposed && ex is not OperationCanceledException)
+        {
+            MessageBox.Show(this, $"Could not refresh IIS patch list: {ex.Message}", "Refresh failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         finally
         {
             _checking = false;
@@ -318,6 +322,10 @@ public sealed class IisPatchCheckDialog : Form
             if (outcome.NeedsRestart)
                 PromptRestartAfterPatch();
         }
+        catch (Exception ex) when (!IsDisposed && ex is not OperationCanceledException)
+        {
+            MessageBox.Show(this, ex.Message, "Patch install failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         finally
         {
             _installing = false;
@@ -391,6 +399,10 @@ public sealed class IisPatchCheckDialog : Form
             if (outcome.Ok && outcome.NeedsRestart)
                 PromptRestartAfterPatch();
         }
+        catch (Exception ex) when (!IsDisposed && ex is not OperationCanceledException)
+        {
+            MessageBox.Show(this, ex.Message, "Offline update failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         finally
         {
             _installing = false;
@@ -453,6 +465,10 @@ public sealed class IisPatchCheckDialog : Form
 
             if (outcome.NeedsRestart)
                 PromptRestartAfterPatch();
+        }
+        catch (Exception ex) when (!IsDisposed && ex is not OperationCanceledException)
+        {
+            MessageBox.Show(this, ex.Message, "Batch .msu install failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {

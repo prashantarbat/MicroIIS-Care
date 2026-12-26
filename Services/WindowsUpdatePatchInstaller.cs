@@ -289,9 +289,9 @@ public sealed partial class WindowsUpdatePatchInstaller
         {
             return new PatchInstallResult(false, false, 0, 0, 0, "Update check was cancelled.", Array.Empty<string>(), "Cancelled.");
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is TargetInvocationException or COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
         {
-            var err = $"Windows Update service error: {ex.Message}";
+            var err = DescribeComException("scan", ex);
             _recordJournal("IIS security patch install", "Windows Update", err, "Failed.", false);
             return new PatchInstallResult(false, false, 0, 0, 0, err, Array.Empty<string>(), err);
         }
@@ -389,7 +389,7 @@ public sealed partial class WindowsUpdatePatchInstaller
         {
             return _session.QueryHistory(Math.Clamp(maxEntries, 1, 100));
         }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is TargetInvocationException or COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
         {
             return
             [
@@ -397,7 +397,7 @@ public sealed partial class WindowsUpdatePatchInstaller
                     DateTime.Now,
                     "Could not read Windows Update history",
                     "Query",
-                    ex.Message,
+                    DescribeComException("history", ex),
                     "",
                     "")
             ];
@@ -486,11 +486,24 @@ public sealed partial class WindowsUpdatePatchInstaller
             0x800F081F => "Required Windows servicing source files were missing (try 'DISM /Online /Cleanup-Image /RestoreHealth' as Administrator).",
             0x80070070 => "Not enough free disk space on the system drive.",
             0x80070005 => "Access denied. Run MicroIIS-Care as Administrator.",
-            0x8024402C or 0x8024401C or 0x80072EE7 or 0x80072EFD => "Could not reach Microsoft Update / WSUS. Download the .msu from Microsoft Update Catalog and use 'Install Offline Update File (.msu)…'.",
+            0x8024401C => "Windows Update request timed out reaching Microsoft Update or WSUS (0x8024401C). Check internet/WSUS connectivity or proxy, or download the standalone .msu from Microsoft Update Catalog and use 'Install Offline Update File (.msu)…'.",
+            0x8024402C or 0x80072EE7 or 0x80072EFD or 0x8024401F or 0x80244022 or 0x8024402F => "Could not reach Microsoft Update / WSUS. Download the .msu from Microsoft Update Catalog and use 'Install Offline Update File (.msu)…'.",
             _ => "Open 'Install / Force Patches… -> View Recent Windows Update History…' for details, restart if a reboot is waiting, or try the offline .msu package."
         };
 
         return $"Windows Update {phase} failed (ResultCode {resultCode}, HRESULT {hex}). {hint}";
+    }
+
+    internal static string DescribeComException(string phase, Exception ex)
+    {
+        var root = ex is TargetInvocationException tie && tie.InnerException is not null
+            ? tie.InnerException
+            : ex;
+
+        if (root is COMException com && com.HResult != 0)
+            return FormatWuaResultError(phase, 4, com.HResult);
+
+        return $"Windows Update {phase} error: {root.Message}";
     }
 
     internal static (bool Ok, bool NeedsRestart, string Message) InterpretWusaExitCode(int exitCode, string fileName) =>
@@ -521,7 +534,24 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
                       ?? throw new InvalidOperationException("Could not create Microsoft.Update.Session.");
 
         var searcher = Invoke(session, "CreateUpdateSearcher");
-        var result = Invoke(searcher, "Search", "IsInstalled=0 and Type='Software' and IsHidden=0");
+        object result;
+        try
+        {
+            result = Invoke(searcher, "Search", "IsInstalled=0 and Type='Software' and IsHidden=0");
+        }
+        catch (Exception ex) when (IsNetworkWuaFailure(ex))
+        {
+            try
+            {
+                // Fall back once to locally cached Windows Update metadata when online WSUS/MU times out (e.g. 0x8024401C).
+                SetProp(searcher, "Online", false);
+                result = Invoke(searcher, "Search", "IsInstalled=0 and Type='Software' and IsHidden=0");
+            }
+            catch
+            {
+                throw ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            }
+        }
         var updates = GetProp(result, "Updates");
         var count = Convert.ToInt32(GetProp(updates, "Count"));
 
@@ -842,6 +872,16 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
             list.Add(new WindowsUpdateHistoryEntry(dateLocal, title, opText, resText, $"0x{hResult:X8}", supportUrl));
         }
         return list;
+    }
+
+    private static bool IsNetworkWuaFailure(Exception ex)
+    {
+        var root = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+        if (root is not COMException com)
+            return false;
+
+        return unchecked((uint)com.HResult) is
+            0x8024401C or 0x8024402C or 0x80072EE7 or 0x80072EFD or 0x8024401F or 0x80244022 or 0x8024402F;
     }
 
     private static object Invoke(object target, string method, params object[] args) =>
