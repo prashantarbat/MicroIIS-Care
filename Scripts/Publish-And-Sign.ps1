@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Publishes a single-file self-contained win-x64 build of MICRON IIS SSL Manager and optionally
+    Publishes a single-file self-contained win-x64 build of MICRO-ISS-Manager and optionally
     applies an Authenticode signature using an enterprise Code Signing certificate.
 
 .EXAMPLE
@@ -107,7 +107,7 @@ try {
         }
     }
 
-    $exePath = Join-Path $resolvedOut 'MICRON-IIS-SSL-Manager.exe'
+    $exePath = Join-Path $resolvedOut 'MICRO-ISS-Manager.exe'
     if (-not (Test-Path $exePath)) {
         throw "Published executable not found at '$exePath'."
     }

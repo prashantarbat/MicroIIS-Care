@@ -27,7 +27,7 @@ internal static partial class Program
                 ApplicationConfiguration.Initialize();
                 MessageBox.Show(
                     $"The saved window context could not be restored: {ex.Message}",
-                    "MICRON IIS SSL Manager",
+                    "MICRO-ISS-Manager",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
                 return 1;
@@ -58,7 +58,7 @@ internal static partial class Program
     }
 }
 
-internal sealed record UiResumeState(string TabKey, string SiteName, string BindingInformation);
+internal sealed record UiResumeState(string TabKey, string SiteName, string BindingInformation, bool? EasyMode = null);
 
 internal static partial class Program
 {
@@ -80,7 +80,7 @@ internal static partial class Program
         var detail = error?.Message ?? "Unknown error.";
         var where = log.Length > 0 ? $"\n\nLog file: {log}" : "";
         MessageBox.Show(
-            $"MICRON IIS SSL Manager hit an error and will stay open.\n\n{detail}{where}",
+            $"MICRO-ISS-Manager hit an error and will stay open.\n\n{detail}{where}",
             "Unexpected error",
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);

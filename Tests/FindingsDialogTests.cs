@@ -91,6 +91,25 @@ public sealed class FindingsDialogTests
     }
 
     [Fact]
+    public void ChecklistFindingOpensTheChecklistInsteadOfAQuickFix()
+    {
+        var finding = new HealthFinding
+        {
+            Severity = "Warning",
+            Category = "CIS IIS 10 baseline",
+            Target = "IIS configuration (machine-wide)",
+            Message = "2 CIS IIS 10 control(s) do not match the benchmark: 1.3 Directory browsing is disabled.",
+            ActionLabel = "Open CIS checklist",
+            ActionKind = FindingActionKind.OpenCisChecklist
+        };
+
+        var (fixVisible, jumpText) = ButtonsFor(finding);
+
+        Assert.False(fixVisible);
+        Assert.Equal("Open CIS checklist", jumpText);
+    }
+
+    [Fact]
     public void BindingFindingKeepsTheQuickFix()
     {
         var finding = new HealthFinding

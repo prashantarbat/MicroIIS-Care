@@ -73,6 +73,7 @@ public sealed class SuppressFindingDialog : Form
             }
         };
         var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, cancel, ok);
+        GridHelper.StylePrimaryButton(ok, minWidth: 112);
 
         Controls.Add(body);
         Controls.Add(banner);

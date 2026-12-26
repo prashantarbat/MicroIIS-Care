@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -14,13 +15,13 @@
          They do not fit the service shape this app uses, so they stay off; all other warnings are errors. -->
     <NoWarn>$(NoWarn);CA1822;CA1859</NoWarn>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <AssemblyName>MICRON-IIS-SSL-Manager</AssemblyName>
+    <AssemblyName>MICRO-ISS-Manager</AssemblyName>
     <RootNamespace>MicronIISSSLManager</RootNamespace>
-    <Version>1.3.0</Version>
-    <AssemblyVersion>1.3.0.0</AssemblyVersion>
-    <FileVersion>1.3.0.0</FileVersion>
-    <Product>MICRON IIS SSL Manager</Product>
-    <Company>MICRON</Company>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Product>MICRO-ISS-Manager</Product>
+    <Company>MICRO</Company>
     <Description>Standalone Windows Forms tool for local IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, certificate hygiene, and targeted rollback.</Description>
   </PropertyGroup>
   <ItemGroup>
@@ -31,5 +32,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Tests\**\*.cs" />
+    <InternalsVisibleTo Include="MicronIISSSLManager.Tests" />
   </ItemGroup>
 </Project>

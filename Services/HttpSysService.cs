@@ -20,6 +20,20 @@ public sealed class HttpSysService
         var warnings = new List<string>();
         string? jsonError = null;
 
+        if (HttpSysNativeClient.TryReadAll(out var nativeMappings, out var nativeError))
+        {
+            var centralStorePorts = ReadCentralStorePorts(warnings);
+            return new HttpSysSslDiscovery
+            {
+                Mappings = IncludeRegistryCentralStoreEntries(nativeMappings, centralStorePorts),
+                Source = "Windows HTTP.sys native API (httpapi.dll)",
+                Warnings = warnings
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(nativeError))
+            warnings.Add($"Native HTTP.sys API fallback: {nativeError}");
+
         // Windows 11 / Server 2025 and later can emit structured JSON, which avoids
         // depending on the localized netsh text table.
         try
@@ -466,19 +480,39 @@ public sealed class HttpSysService
 
         var arguments = $"http {verb} sslcert {keyParameter} certhash={thumbprint.ToLowerInvariant()} " +
                         $"certstorename={store} appid={appId}";
+        var usedCommand = arguments;
 
-        try
+        var nativeSupported = false;
+        var nativeError = "";
+        if (Guid.TryParse(appId, out var parsedAppId) &&
+            HttpSysNativeClient.TrySetMapping(
+                key,
+                Convert.FromHexString(thumbprint),
+                store,
+                parsedAppId,
+                out nativeSupported,
+                out nativeError))
         {
-            RunNetsh(arguments);
+            usedCommand = $"httpapi.dll HttpSetServiceConfiguration ({key})";
         }
-        catch (Exception ex)
+        else
         {
-            return new HttpSysWriteResult
+            try
             {
-                Succeeded = false,
-                Message = $"netsh {arguments} failed: {ex.Message}",
-                Command = arguments
-            };
+                RunNetsh(arguments);
+            }
+            catch (Exception ex)
+            {
+                var suffix = !nativeSupported || string.IsNullOrWhiteSpace(nativeError)
+                    ? ""
+                    : $" (native API also failed: {nativeError})";
+                return new HttpSysWriteResult
+                {
+                    Succeeded = false,
+                    Message = $"netsh {arguments} failed: {ex.Message}{suffix}",
+                    Command = arguments
+                };
+            }
         }
 
         var after = GetSslMappings();
@@ -486,8 +520,8 @@ public sealed class HttpSysService
             return new HttpSysWriteResult
             {
                 Succeeded = false,
-                Message = $"netsh reported success but the mapping could not be re-read: {after.Error}",
-                Command = arguments
+                Message = $"HTTP.sys write reported success but the mapping could not be re-read: {after.Error}",
+                Command = usedCommand
             };
 
         var written = after.Mappings.FirstOrDefault(m =>
@@ -497,23 +531,23 @@ public sealed class HttpSysService
             return new HttpSysWriteResult
             {
                 Succeeded = false,
-                Message = $"netsh reported success but no mapping exists for {key}.",
-                Command = arguments
+                Message = $"HTTP.sys write reported success but no mapping exists for {key}.",
+                Command = usedCommand
             };
 
         if (IisService.Normalize(written.CertificateThumbprint) != IisService.Normalize(thumbprint))
             return new HttpSysWriteResult
             {
                 Succeeded = false,
-                Message = $"netsh reported success but {key} serves {written.ServedCertificate}.",
-                Command = arguments
+                Message = $"HTTP.sys write reported success but {key} serves {written.ServedCertificate}.",
+                Command = usedCommand
             };
 
         return new HttpSysWriteResult
         {
             Succeeded = true,
             Message = $"{key} now serves {thumbprint} from store '{store}' ({verb}).",
-            Command = arguments
+            Command = usedCommand
         };
     }
 
@@ -534,19 +568,30 @@ public sealed class HttpSysService
             };
 
         var arguments = $"http delete sslcert {keyParameter}";
+        var usedCommand = arguments;
 
-        try
+        if (HttpSysNativeClient.TryDeleteMapping(key, out var nativeSupported, out var nativeError))
         {
-            RunNetsh(arguments);
+            usedCommand = $"httpapi.dll HttpDeleteServiceConfiguration ({key})";
         }
-        catch (Exception ex)
+        else
         {
-            return new HttpSysWriteResult
+            try
             {
-                Succeeded = false,
-                Message = $"netsh {arguments} failed: {ex.Message}",
-                Command = arguments
-            };
+                RunNetsh(arguments);
+            }
+            catch (Exception ex)
+            {
+                var suffix = !nativeSupported || string.IsNullOrWhiteSpace(nativeError)
+                    ? ""
+                    : $" (native API also failed: {nativeError})";
+                return new HttpSysWriteResult
+                {
+                    Succeeded = false,
+                    Message = $"netsh {arguments} failed: {ex.Message}{suffix}",
+                    Command = arguments
+                };
+            }
         }
 
         var after = GetSslMappings();
@@ -554,8 +599,8 @@ public sealed class HttpSysService
             return new HttpSysWriteResult
             {
                 Succeeded = false,
-                Message = $"netsh reported success but mappings could not be re-read: {after.Error}",
-                Command = arguments
+                Message = $"HTTP.sys delete reported success but mappings could not be re-read: {after.Error}",
+                Command = usedCommand
             };
 
         var stillThere = after.Mappings.Any(m =>
@@ -565,14 +610,14 @@ public sealed class HttpSysService
             ? new HttpSysWriteResult
             {
                 Succeeded = false,
-                Message = $"netsh reported success but {key} is still present in HTTP.sys.",
-                Command = arguments
+                Message = $"HTTP.sys delete reported success but {key} is still present in HTTP.sys.",
+                Command = usedCommand
             }
             : new HttpSysWriteResult
             {
                 Succeeded = true,
                 Message = $"Removed HTTP.sys mapping {key}.",
-                Command = arguments
+                Command = usedCommand
             };
     }
 

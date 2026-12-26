@@ -12,7 +12,7 @@ public sealed class FindingsDialog : Form
     private readonly DataGridView _grid = new();
     private readonly TextBox _filter;
     private readonly Button _jumpButton = new() { Text = "Jump to row" };
-    private readonly Button _fixButton = new() { Text = "Quick fix selected…" };
+    private readonly Button _fixButton = new() { Text = "Fix this problem…" };
     private readonly ComboBox _severityFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
     private readonly ComboBox _categoryFilter = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
     private readonly CheckBox _showSuppressed = new() { Text = "Show accepted risks", AutoSize = true };
@@ -34,7 +34,7 @@ public sealed class FindingsDialog : Form
         _onSuppress = onSuppress;
         _onUnsuppress = onUnsuppress;
 
-        Text = $"Binding & Topology Health Findings ({findings.Count})";
+        Text = $"Problems found ({findings.Count})";
         GridHelper.ApplyAppIcon(this);
         Width = 1080;
         Height = 620;
@@ -43,11 +43,11 @@ public sealed class FindingsDialog : Form
 
         var summary = new Label
         {
-            Text = BuildSummary(findings, bindingCount, mappingCount)
+            Text = BuildSummary(findings, bindingCount)
         };
         var banner = GridHelper.CreateBanner(summary, shaded: true);
 
-        var filterBar = GridHelper.CreateFilterBar("Filter findings by severity, category, site, host, or message…", out _filter, _severityFilter, _categoryFilter, _showSuppressed);
+        var filterBar = GridHelper.CreateFilterBar("Search problems by level, type, website, web address or message…", out _filter, _severityFilter, _categoryFilter, _showSuppressed);
         _filter.TextChanged += (_, _) => ApplyFilter();
         _showSuppressed.CheckedChanged += (_, _) => ApplyFilter();
         _showSuppressed.Visible = onSuppress is not null || findings.Any(f => f.SuppressionText.Length > 0);
@@ -83,11 +83,13 @@ public sealed class FindingsDialog : Form
         };
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
+        var exportCsv = new Button { Text = "Export CSV…" };
+        exportCsv.Click += (_, _) => GridHelper.ExportGridToCsv(_grid, this, $"IIS-SSL-Problems-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
         var copy = new Button { Text = "Copy all" };
         copy.Click += (_, _) =>
         {
             var text = _all.Count == 0
-                ? "No findings."
+                ? "No problems found."
                 : string.Join(Environment.NewLine, _all.Select((f, i) => $"{i + 1}. [{f.Severity}] {f.Category} | {f.Target}: {f.Message}"));
             Clipboard.SetText(text);
             copy.Text = "Copied";
@@ -98,7 +100,8 @@ public sealed class FindingsDialog : Form
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.CurrentCellChanged += (_, _) => UpdateButtons();
 
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, _jumpButton, _fixButton, _suppressButton);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, exportCsv, copy, _jumpButton, _fixButton, _suppressButton);
+        GridHelper.StylePrimaryButton(_fixButton, minWidth: 150);
 
         Controls.Add(_grid);
         Controls.Add(filterBar);
@@ -116,7 +119,9 @@ public sealed class FindingsDialog : Form
     /// so the fix button is hidden for them and the jump button names the tab instead.
     /// </summary>
     private static bool CanQuickFix(HealthFinding finding) =>
-        finding.ActionKind is not (FindingActionKind.None or FindingActionKind.OpenHttpCoverage or FindingActionKind.HardenTls) &&
+        finding.ActionKind is not (FindingActionKind.None or FindingActionKind.OpenHttpCoverage
+            or FindingActionKind.HardenTls or FindingActionKind.OpenCisChecklist
+            or FindingActionKind.OpenIisPatchCheck) &&
         (finding.SiteName.Length > 0 || finding.BindingInformation.Length > 0 || finding.EndpointKey.Length > 0);
 
     private void UpdateButtons()
@@ -130,6 +135,8 @@ public sealed class FindingsDialog : Form
         {
             FindingActionKind.OpenHttpCoverage => "Open HTTP Coverage",
             FindingActionKind.HardenTls => "Open TLS Hardening",
+            FindingActionKind.OpenCisChecklist => "Open CIS checklist",
+            FindingActionKind.OpenIisPatchCheck => "Check IIS security patches",
             _ => "Jump to row"
         };
     }
@@ -152,23 +159,21 @@ public sealed class FindingsDialog : Form
         GridHelper.Bind(_grid, filtered);
     }
 
-    private static string BuildSummary(IReadOnlyList<HealthFinding> findings, int bindingCount, int mappingCount)
+    private static string BuildSummary(IReadOnlyList<HealthFinding> findings, int bindingCount)
     {
         var critical = findings.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase) && !f.SuppressionActive);
         var warnings = findings.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase) && !f.SuppressionActive);
         var accepted = findings.Count(f => f.SuppressionActive);
-        return $"Checked {bindingCount} IIS HTTPS binding(s) and {mappingCount} Windows SSL mapping(s): " +
-               $"{critical} critical, {warnings} warning(s)" +
-               (accepted > 0 ? $", {accepted} accepted risk(s) hidden until their review date" : "") +
-               ". Critical items appear first. Select a row to see its recommended next step; " +
-               "choose Quick fix only after reviewing it.";
+        return $"Checked {bindingCount} secure website(s). Found {critical} urgent problem(s) and {warnings} thing(s) to look at" +
+               (accepted > 0 ? $" ({accepted} accepted risk(s) are hidden until their review date)" : "") +
+               ". Urgent items are first. Pick a row to see what to do. Choose 'Fix this problem…' only after you read the row.";
     }
 
     private void ToggleSuppression()
     {
         if (_grid.CurrentRow?.DataBoundItem is not HealthFinding finding)
         {
-            MessageBox.Show(this, "Select a finding row first.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Pick a problem in the list first.", "Nothing picked", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -196,11 +201,22 @@ public sealed class FindingsDialog : Form
         UpdateButtons();
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F))
+        {
+            _filter.Focus();
+            _filter.SelectAll();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private void TriggerSelected(bool runRemediation)
     {
         if (_grid.CurrentRow?.DataBoundItem is not HealthFinding finding)
         {
-            MessageBox.Show(this, "Select a finding row first.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "Pick a problem in the list first.", "Nothing picked", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         Close();

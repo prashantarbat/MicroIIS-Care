@@ -1,0 +1,399 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+using MicronIISSSLManager.Models;
+
+namespace MicronIISSSLManager.Services;
+
+public sealed record WindowsUpdateCandidate(
+    string Title,
+    IReadOnlyList<string> KbArticles,
+    bool IsSecurityOrCritical,
+    bool EulaAccepted,
+    object ComUpdateObject);
+
+public sealed record PatchInstallResult(
+    bool Ok,
+    bool NeedsRestart,
+    int AvailableCount,
+    int MatchedCount,
+    int InstalledCount,
+    string Summary,
+    IReadOnlyList<string> InstalledTitles,
+    string Error);
+
+internal interface IWindowsUpdateSession
+{
+    IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates();
+    (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+        IReadOnlyList<WindowsUpdateCandidate> candidates,
+        IProgress<string>? progress);
+}
+
+/// <summary>
+/// Pure C# Windows Update Agent (WUA COM <c>Microsoft.Update.Session</c>) and offline
+/// <c>wusa.exe</c> installer so security patches can be installed or forced directly from
+/// MICRO-ISS-Manager without PowerShell.
+/// </summary>
+public sealed partial class WindowsUpdatePatchInstaller
+{
+    [GeneratedRegex(@"KB\d{6,8}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex KbRegex();
+
+    private readonly IWindowsUpdateSession _session;
+    private readonly Func<bool> _isAdmin;
+    private readonly Action<string, string, string, string, bool> _recordJournal;
+
+    public WindowsUpdatePatchInstaller()
+        : this(new ComWindowsUpdateSession(), IsCurrentProcessAdministrator, DefaultRecordJournal)
+    {
+    }
+
+    internal WindowsUpdatePatchInstaller(
+        IWindowsUpdateSession session,
+        Func<bool> isAdmin,
+        Action<string, string, string, string, bool>? recordJournal = null)
+    {
+        _session = session;
+        _isAdmin = isAdmin;
+        _recordJournal = recordJournal ?? DefaultRecordJournal;
+    }
+
+    private static void DefaultRecordJournal(string action, string target, string detail, string verification, bool ok) =>
+        _ = ChangeJournalService.Record(action, target, detail, verification, ok);
+
+    public static IReadOnlyList<string> ExtractTargetKbs(IisPatchCheckResult result)
+    {
+        var kbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in result.Items.Where(i => i.State == IisPatchState.MissingPatch))
+        {
+            CollectKbs(item.FixText, kbs);
+            CollectKbs(item.Detail, kbs);
+        }
+        return kbs.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static void CollectKbs(string? text, HashSet<string> sink)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        foreach (Match match in KbRegex().Matches(text))
+            sink.Add(match.Value.ToUpperInvariant());
+    }
+
+    public async Task<PatchInstallResult> ScanAndInstallAsync(
+        IReadOnlyList<string> targetKbs,
+        bool forceAllPendingSecurityUpdates,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_isAdmin())
+        {
+            return new PatchInstallResult(
+                false,
+                false,
+                0,
+                0,
+                0,
+                "Administrator permission is needed to install Windows updates.",
+                Array.Empty<string>(),
+                "Run MICRO-ISS-Manager as Administrator first.");
+        }
+
+        try
+        {
+            return await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report("Scanning Windows Update for pending updates…");
+
+                var pending = _session.SearchPendingUpdates();
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (pending.Count == 0)
+                {
+                    return new PatchInstallResult(
+                        true,
+                        false,
+                        0,
+                        0,
+                        0,
+                        "Windows Update found no pending software updates for this server.",
+                        Array.Empty<string>(),
+                        "");
+                }
+
+                var matched = SelectCandidates(pending, targetKbs, forceAllPendingSecurityUpdates);
+                if (matched.Count == 0)
+                {
+                    var kbLabel = targetKbs.Count > 0 ? string.Join(", ", targetKbs) : "the checked IIS advisories";
+                    return new PatchInstallResult(
+                        true,
+                        false,
+                        pending.Count,
+                        0,
+                        0,
+                        $"Windows Update reported {pending.Count} pending update(s), but none matched {kbLabel}. Try 'Force install all pending Windows security updates' or install a downloaded .msu file.",
+                        Array.Empty<string>(),
+                        "");
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                var (resultCode, rebootRequired, installError) = _session.DownloadAndInstall(matched, progress);
+                if (!string.IsNullOrEmpty(installError))
+                {
+                    _recordJournal("IIS security patch install", string.Join(", ", matched.Select(m => m.Title)), installError, "Failed.", false);
+                    return new PatchInstallResult(
+                        false,
+                        rebootRequired,
+                        pending.Count,
+                        matched.Count,
+                        0,
+                        $"Installation failed: {installError}",
+                        Array.Empty<string>(),
+                        installError);
+                }
+
+                var titles = matched.Select(m => m.Title).ToList();
+                var ok = resultCode is 2 or 3; // 2 = Succeeded, 3 = SucceededWithErrors
+                var summary = resultCode switch
+                {
+                    2 => $"Installed {titles.Count} update(s) successfully." + (rebootRequired ? " Restart Windows to finish." : ""),
+                    3 => $"Installed {titles.Count} update(s) with warnings." + (rebootRequired ? " Restart Windows to finish." : ""),
+                    5 => "Windows Update installation was cancelled.",
+                    _ => $"Windows Update finished with result code {resultCode}."
+                };
+
+                _recordJournal(
+                    "IIS security patch install",
+                    $"{titles.Count} update(s)",
+                    string.Join(" | ", titles),
+                    summary,
+                    ok);
+
+                return new PatchInstallResult(
+                    ok,
+                    rebootRequired,
+                    pending.Count,
+                    matched.Count,
+                    ok ? titles.Count : 0,
+                    summary,
+                    ok ? titles : Array.Empty<string>(),
+                    ok ? "" : summary);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new PatchInstallResult(false, false, 0, 0, 0, "Update check was cancelled.", Array.Empty<string>(), "Cancelled.");
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
+        {
+            var err = $"Windows Update service error: {ex.Message}";
+            _recordJournal("IIS security patch install", "Windows Update", err, "Failed.", false);
+            return new PatchInstallResult(false, false, 0, 0, 0, err, Array.Empty<string>(), err);
+        }
+    }
+
+    internal static IReadOnlyList<WindowsUpdateCandidate> SelectCandidates(
+        IReadOnlyList<WindowsUpdateCandidate> pending,
+        IReadOnlyList<string> targetKbs,
+        bool forceAllPendingSecurityUpdates)
+    {
+        if (forceAllPendingSecurityUpdates)
+            return pending.Where(u => u.IsSecurityOrCritical || MatchesAnyKb(u, targetKbs)).ToList();
+
+        if (targetKbs.Count == 0)
+            return Array.Empty<WindowsUpdateCandidate>();
+
+        return pending.Where(u => MatchesAnyKb(u, targetKbs)).ToList();
+    }
+
+    private static bool MatchesAnyKb(WindowsUpdateCandidate candidate, IReadOnlyList<string> targetKbs)
+    {
+        if (targetKbs.Count == 0) return false;
+        foreach (var target in targetKbs)
+        {
+            var bare = target.StartsWith("KB", StringComparison.OrdinalIgnoreCase) ? target[2..] : target;
+            if (candidate.KbArticles.Any(kb => kb.Equals(bare, StringComparison.OrdinalIgnoreCase) || kb.Equals(target, StringComparison.OrdinalIgnoreCase)))
+                return true;
+            if (candidate.Title.Contains(target, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public async Task<PatchInstallResult> InstallOfflineMsuAsync(
+        string msuPath,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_isAdmin())
+        {
+            return new PatchInstallResult(
+                false,
+                false,
+                0,
+                0,
+                0,
+                "Administrator permission is needed to install a Windows update package (.msu).",
+                Array.Empty<string>(),
+                "Run MICRO-ISS-Manager as Administrator first.");
+        }
+
+        if (string.IsNullOrWhiteSpace(msuPath) || !File.Exists(msuPath))
+            return new PatchInstallResult(false, false, 0, 0, 0, "Selected .msu file was not found.", Array.Empty<string>(), "File not found.");
+
+        var fullPath = Path.GetFullPath(msuPath);
+        var wusa = Path.Combine(Environment.SystemDirectory, "wusa.exe");
+        var psi = new ProcessStartInfo(wusa)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add(fullPath);
+        psi.ArgumentList.Add("/quiet");
+        psi.ArgumentList.Add("/norestart");
+
+        try
+        {
+            using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Windows Update Standalone Installer (wusa.exe).");
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+
+            var code = process.ExitCode;
+            var fileName = Path.GetFileName(fullPath);
+            var (ok, reboot, message) = InterpretWusaExitCode(code, fileName);
+
+            _recordJournal("Offline .msu patch install", fileName, fullPath, message, ok);
+            return new PatchInstallResult(
+                ok,
+                reboot,
+                1,
+                1,
+                ok ? 1 : 0,
+                message,
+                ok ? [fileName] : Array.Empty<string>(),
+                ok ? "" : message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        {
+            _recordJournal("Offline .msu patch install", fullPath, ex.Message, "Failed.", false);
+            return new PatchInstallResult(false, false, 0, 0, 0, ex.Message, Array.Empty<string>(), ex.Message);
+        }
+    }
+
+    internal static (bool Ok, bool NeedsRestart, string Message) InterpretWusaExitCode(int exitCode, string fileName) =>
+        exitCode switch
+        {
+            0 => (true, false, $"Installed '{fileName}' successfully."),
+            3010 => (true, true, $"Installed '{fileName}' successfully. Restart Windows to complete installation."),
+            2359302 => (true, false, $"'{fileName}' is already installed on this server."),
+            unchecked((int)0x80240017) => (false, false, $"'{fileName}' does not apply to this version or build of Windows."),
+            1223 or unchecked((int)0x800704C7) => (false, false, $"Installation of '{fileName}' was cancelled."),
+            _ => (false, false, $"Windows Update Standalone Installer (wusa.exe) returned exit code {exitCode} (0x{exitCode:X8}).")
+        };
+
+    private static bool IsCurrentProcessAdministrator()
+    {
+        using var id = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+}
+
+internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
+{
+    public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates()
+    {
+        var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session")
+                          ?? throw new InvalidOperationException("Windows Update Agent COM interface (Microsoft.Update.Session) is not available.");
+        var session = Activator.CreateInstance(sessionType)
+                      ?? throw new InvalidOperationException("Could not create Microsoft.Update.Session.");
+
+        var searcher = Invoke(session, "CreateUpdateSearcher");
+        var result = Invoke(searcher, "Search", "IsInstalled=0 and Type='Software' and IsHidden=0");
+        var updates = GetProp(result, "Updates");
+        var count = Convert.ToInt32(GetProp(updates, "Count"));
+
+        var list = new List<WindowsUpdateCandidate>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var item = GetProp(updates, "Item", i);
+            var title = Convert.ToString(GetProp(item, "Title")) ?? "Windows Update";
+            var eulaAccepted = Convert.ToBoolean(GetProp(item, "EulaAccepted"));
+
+            var kbIds = new List<string>();
+            var kbCollection = GetProp(item, "KBArticleIDs");
+            var kbCount = Convert.ToInt32(GetProp(kbCollection, "Count"));
+            for (var k = 0; k < kbCount; k++)
+            {
+                var kb = Convert.ToString(GetProp(kbCollection, "Item", k));
+                if (!string.IsNullOrWhiteSpace(kb))
+                    kbIds.Add(kb.Trim());
+            }
+
+            var isSecurity = false;
+            var categories = GetProp(item, "Categories");
+            var catCount = Convert.ToInt32(GetProp(categories, "Count"));
+            for (var c = 0; c < catCount; c++)
+            {
+                var cat = GetProp(categories, "Item", c);
+                var catName = Convert.ToString(GetProp(cat, "Name")) ?? "";
+                if (catName.Contains("Security", StringComparison.OrdinalIgnoreCase) ||
+                    catName.Contains("Critical", StringComparison.OrdinalIgnoreCase) ||
+                    catName.Contains("Update Rollups", StringComparison.OrdinalIgnoreCase))
+                {
+                    isSecurity = true;
+                    break;
+                }
+            }
+
+            list.Add(new WindowsUpdateCandidate(title, kbIds, isSecurity, eulaAccepted, item));
+        }
+
+        return list;
+    }
+
+    public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+        IReadOnlyList<WindowsUpdateCandidate> candidates,
+        IProgress<string>? progress)
+    {
+        var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session")!;
+        var session = Activator.CreateInstance(sessionType)!;
+        var collType = Type.GetTypeFromProgID("Microsoft.Update.UpdateColl")
+                       ?? throw new InvalidOperationException("Microsoft.Update.UpdateColl is unavailable.");
+        var collection = Activator.CreateInstance(collType)!;
+
+        foreach (var candidate in candidates)
+        {
+            if (!candidate.EulaAccepted)
+                Invoke(candidate.ComUpdateObject, "AcceptEula");
+            Invoke(collection, "Add", candidate.ComUpdateObject);
+        }
+
+        progress?.Report($"Downloading {candidates.Count} update(s)…");
+        var downloader = Invoke(session, "CreateUpdateDownloader");
+        SetProp(downloader, "Updates", collection);
+        var downloadResult = Invoke(downloader, "Download");
+        var downloadCode = Convert.ToInt32(GetProp(downloadResult, "ResultCode"));
+        if (downloadCode is not (2 or 3))
+            return (downloadCode, false, $"Update download failed (result code {downloadCode}).");
+
+        progress?.Report($"Installing {candidates.Count} update(s) (this may take a few minutes)…");
+        var installer = Invoke(session, "CreateUpdateInstaller");
+        SetProp(installer, "Updates", collection);
+        var installResult = Invoke(installer, "Install");
+        var installCode = Convert.ToInt32(GetProp(installResult, "ResultCode"));
+        var reboot = Convert.ToBoolean(GetProp(installResult, "RebootRequired"));
+        return (installCode, reboot, "");
+    }
+
+    private static object Invoke(object target, string method, params object[] args) =>
+        target.GetType().InvokeMember(method, BindingFlags.InvokeMethod, null, target, args)
+        ?? throw new InvalidOperationException($"COM call {method} returned null.");
+
+    private static object GetProp(object target, string prop, params object[] args) =>
+        target.GetType().InvokeMember(prop, BindingFlags.GetProperty, null, target, args)
+        ?? throw new InvalidOperationException($"COM property {prop} returned null.");
+
+    private static void SetProp(object target, string prop, object value) =>
+        target.GetType().InvokeMember(prop, BindingFlags.SetProperty, null, target, [value]);
+}

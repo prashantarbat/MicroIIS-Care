@@ -15,18 +15,30 @@ public sealed partial class MainForm
     private TextBox _certFilter = null!;
     private readonly CheckBox _certUnusedOnly = new() { Text = "Unused / expired only", AutoSize = true };
     private TextBox _mapFilter = null!;
-    private readonly CheckBox _hideDevHttpSys = new() { Text = "Hide IIS Express / dev (44300–44399)", AutoSize = true };
-    private readonly CheckBox _httpSysIssuesOnly = new() { Text = "Issues only", AutoSize = true };
+    private readonly CheckBox _hideDevHttpSys = new() { Text = "Hide test sites (ports 44300–44399)", AutoSize = true };
+    private readonly CheckBox _httpSysIssuesOnly = new() { Text = "Problems only", AutoSize = true };
     private readonly Label _mappingState = new();
     private readonly Button _certDetails = new();
-    private readonly Button _removeUnusedCert = new();
-    private readonly Button _openCsrCerts = new();
-    private readonly Button _convertSslMode = new();
-    private readonly Button _restartSite = new();
-    private readonly Button _auditProtocols = new();
-    private readonly Button _hardenTls = new();
+    private readonly ToolStripMenuItem _removeUnusedCert = new();
+    private readonly ToolStripMenuItem _openCsrCerts = new();
+    private readonly ToolStripMenuItem _createSelfSignedCert = new();
+    private readonly ToolStripMenuItem _convertSslMode = new();
+    private readonly ToolStripMenuItem _restartSite = new();
+    private readonly ToolStripMenuItem _auditProtocols = new();
+    private readonly ToolStripMenuItem _hardenTls = new();
+    private readonly Button _assignFromTab = new();
+    private readonly Button _addBinding = new();
+    private readonly ToolStripMenuItem _removeBinding = new();
+    private readonly CheckBox _bindTechnical = new() { Text = "Show technical columns", AutoSize = true };
+    private readonly CheckBox _certTechnical = new() { Text = "Show technical columns", AutoSize = true };
+    private static readonly string[] PlainBindingColumns =
+        ["SiteName", "HostName", "CertificateExpiry", "CertificateStatus", "LiveTls"];
+    private static readonly string[] PlainCertificateColumns =
+        ["Subject", "DnsNames", "NotAfter", "Usage", "UsedBy"];
+    private readonly Label _bindingHint = new();
+    private readonly SiteBindingService _siteBindings = new();
     private readonly Button _syncHttpSys = new();
-    private readonly Button _deleteOrphanMapping = new();
+    private readonly ToolStripMenuItem _deleteOrphanMapping = new();
     private readonly DataGridView _plainHttpGrid = new();
     private readonly Label _coverageState = new();
     private readonly Button _checkEndpoints = new() { Text = "Check endpoints" };
@@ -40,87 +52,307 @@ public sealed partial class MainForm
         _bindTab.Padding = new Padding(4);
         var bindState = new Label
         {
-            Text = "What IIS reports from applicationHost.config. Right-click any row to inspect cert, verify TLS, convert mode, restart site, or jump across tabs."
+            Text = "This list comes from IIS, the web server program on this computer. Pick a row to see what to do. Right-click a row for more options."
         };
         var bindBanner = GridHelper.CreateBanner(bindState);
-        var bindFilterBar = GridHelper.CreateFilterBar("Filter bindings by site, host, IP, thumbprint, or TLS status…", out _bindFilter);
+        var bindFilterBar = GridHelper.CreateFilterBar("Search by website name or web address…", out _bindFilter, _bindTechnical);
         _bindFilter.TextChanged += (_, _) => ApplyBindingsFilter();
+        _bindTechnical.CheckedChanged += (_, _) => ApplyBindingsFilter();
         GridHelper.Configure(_bindings);
+        _bindings.CellFormatting += (_, e) =>
+        {
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= _bindings.Columns.Count || e.Value is not string text)
+                return;
+            var column = _bindings.Columns[e.ColumnIndex].Name;
+            if (column == "HostName")
+            {
+                e.Value = string.IsNullOrWhiteSpace(text) ? "(any web address)" : text;
+                e.FormattingApplied = true;
+            }
+            else if (column == "CertificateStatus")
+            {
+                e.Value = PlainCertificateStatus(text);
+                e.FormattingApplied = true;
+            }
+            else if (column == "LiveTls")
+            {
+                e.Value = PlainTlsResult(text);
+                e.FormattingApplied = true;
+            }
+        };
         GridHelper.AttachRowTone<BindingRecord>(_bindings, b =>
-            b.CertificateStatus.Contains("Expired", StringComparison.OrdinalIgnoreCase) ||
-            b.CertificateStatus.Contains("Missing", StringComparison.OrdinalIgnoreCase) ||
-            b.CertificateStatus.Contains("Host mismatch", StringComparison.OrdinalIgnoreCase) ||
-            b.CertificateStatus.Contains("No private key", StringComparison.OrdinalIgnoreCase) ||
-            b.LiveTls.StartsWith("Failed", StringComparison.Ordinal) ||
-            b.LiveTls.StartsWith("Expired", StringComparison.Ordinal) ||
-            b.LiveTls.StartsWith("Host name mismatch", StringComparison.Ordinal)
+            IisService.IsBindingCritical(b)
                 ? RowTone.Bad
-                : b.CertificateStatus.Contains("Expires within", StringComparison.OrdinalIgnoreCase) ||
-                  b.LiveTls.StartsWith("Chain problem", StringComparison.Ordinal)
+                : IisService.IsBindingWarning(b)
                     ? RowTone.Warn
                     : b.LiveTls.StartsWith("Verified", StringComparison.Ordinal)
                         ? RowTone.Good
                         : RowTone.Normal);
-        _convertSslMode.Text = "Convert SSL mode…"; _convertSslMode.Click += (_, _) => ConvertSelectedSslMode();
-        _restartSite.Text = "Restart IIS site…"; _restartSite.Click += (_, _) => RestartSelectedSite();
-        _auditProtocols.Text = "Audit TLS / Ciphers…"; _auditProtocols.Click += (_, _) => AuditSelectedBindingTls();
-        _hardenTls.Text = "Harden TLS…"; _hardenTls.Click += (_, _) => OpenTlsHardening();
+        GridHelper.AttachEmptyState(_bindings, () =>
+            string.IsNullOrWhiteSpace(_bindFilter.Text)
+                ? (_iisDiscoveryAvailable
+                    ? "No secure websites were found yet.\n\nClick 'Add address…' below to add one, or click 'Check again' at the top."
+                    : "Your websites could not be read yet.\n\nClick 'Check again' at the top, or 'Restart as admin' if Windows asks for more permission.")
+                : "No websites match your search.\n\nClick 'Clear' or press Esc to show all websites.");
+
+        _bindingHint.Text = "Tip: Pick any website above to see what to do next, or double-click a row to see its certificate.";
+        _bindingHint.ForeColor = Color.FromArgb(51, 65, 85);
+        var bindingHintBanner = GridHelper.CreateBanner(_bindingHint, shaded: true);
+        _bindings.SelectionChanged += (_, _) => UpdateSelectedBindingHint();
+        _bindings.DataSourceChanged += (_, _) => UpdateSelectedBindingHint();
+
+        _assignFromTab.Text = "Choose a certificate…"; _assignFromTab.Click += (_, _) => AssignSelected();
+        _addBinding.Text = "Add address…"; _addBinding.Click += (_, _) => AddBinding();
         var bindDetailsBtn = new Button { Text = "Certificate details…" }; bindDetailsBtn.Click += (_, _) => InspectSelectedBindingCert();
-        var bindBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _convertSslMode, _restartSite, _auditProtocols, bindDetailsBtn, _hardenTls);
+
+        _restartSite.Text = "Restart this website…"; _restartSite.Click += (_, _) => RestartSelectedSite();
+        _convertSslMode.Text = "Change the secure mode (advanced)…"; _convertSslMode.Click += (_, _) => ConvertSelectedSslMode();
+        _auditProtocols.Text = "Check for old TLS versions…"; _auditProtocols.Click += (_, _) => AuditSelectedBindingTls();
+        _hardenTls.Text = "Harden TLS for the whole server…"; _hardenTls.Click += (_, _) => OpenTlsHardening();
+        _removeBinding.Text = "Remove this address…"; _removeBinding.Click += (_, _) => RemoveSelectedBinding();
+        var bindExportBtn = new Button { Text = "Export CSV…" }; bindExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_bindings, this, $"Websites-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        var bindMoreBtn = CreateMoreToolsButton(
+            _restartSite, _convertSslMode, _auditProtocols, _hardenTls, new ToolStripSeparator(), _removeBinding);
+
+        var bindBar = GridHelper.CreateActionFlowBar(
+            DockStyle.Bottom, FlowDirection.RightToLeft,
+            _assignFromTab, bindDetailsBtn, _addBinding, bindExportBtn, bindMoreBtn);
+        GridHelper.StylePrimaryButton(_assignFromTab, minWidth: 170);
+        _toolTip.SetToolTip(_assignFromTab, "Pick a certificate for the selected website (a backup is saved first)");
+        _toolTip.SetToolTip(_addBinding, "Add a new web address to a website");
+        _toolTip.SetToolTip(bindMoreBtn, "More options for the selected website");
+        _toolTip.SetToolTip(bindDetailsBtn, "See the full details of this website's certificate");
+        var bindHeader = GridHelper.CreatePageHeader(
+            "My websites",
+            "Every website on this server that uses a secure address (HTTPS). Green is good. Pick a row, then use a button below to fix a problem.");
         _bindTab.Controls.Add(_bindings);
         _bindTab.Controls.Add(bindFilterBar);
         _bindTab.Controls.Add(bindBanner);
+        _bindTab.Controls.Add(bindHeader);
+        _bindTab.Controls.Add(bindingHintBanner);
         _bindTab.Controls.Add(bindBar);
+    }
+
+    private void UpdateSelectedBindingHint()
+    {
+        if (SelectedBinding() is not { } b)
+        {
+            _bindingHint.Text = "Tip: Pick any website above to see what to do next, or double-click a row to see its certificate.";
+            _bindingHint.ForeColor = Color.FromArgb(51, 65, 85);
+            return;
+        }
+
+        var isCcs = (b.SslFlags & 2) != 0;
+        if (isCcs)
+        {
+            _bindingHint.Text = $"'{b.SiteName}' ({b.DisplayHost}) uses the shared certificate folder. Manage its file under 'Shared folder' (advanced), or click 'Test websites now' at the top.";
+            _bindingHint.ForeColor = Color.FromArgb(51, 65, 85);
+        }
+        else if (IisService.IsBindingCritical(b))
+        {
+            _bindingHint.Text = $"Next step for '{b.SiteName}' ({b.DisplayHost}): {PlainCertificateStatus(b.CertificateStatus)}. Click 'Choose a certificate…' below to pick a working certificate, or 'Fix a problem…' at the top.";
+            _bindingHint.ForeColor = Color.FromArgb(153, 27, 27);
+        }
+        else if (IisService.IsBindingWarning(b))
+        {
+            _bindingHint.Text = $"Look soon at '{b.SiteName}' ({b.DisplayHost}): {PlainCertificateStatus(b.CertificateStatus)}. Click 'Choose a certificate…' to replace it, or 'Test websites now' at the top.";
+            _bindingHint.ForeColor = Color.FromArgb(146, 64, 14);
+        }
+        else
+        {
+            _bindingHint.Text = $"All good: '{b.SiteName}' ({b.DisplayHost}) uses a valid certificate that ends on {b.CertificateExpiry}. Click 'Test websites now' at the top to check it.";
+            _bindingHint.ForeColor = Color.FromArgb(22, 101, 52);
+        }
     }
 
     private void BuildCertificatesTab()
     {
         _certTab.Padding = new Padding(4);
         _certUnusedOnly.Checked = _settings.UnusedExpiredCertsOnly;
-        var certFilterBar = GridHelper.CreateFilterBar("Filter certificates by subject, DNS name, thumbprint, or usage…", out _certFilter, _certUnusedOnly);
+        var certFilterBar = GridHelper.CreateFilterBar("Search by certificate name or web address…", out _certFilter, _certUnusedOnly, _certTechnical);
         _certFilter.TextChanged += (_, _) => ApplyCertificatesFilter();
         _certUnusedOnly.CheckedChanged += (_, _) => { SaveFilterPreferences(); ApplyCertificatesFilter(); };
+        _certTechnical.CheckedChanged += (_, _) => ApplyCertificatesFilter();
         GridHelper.Configure(_certificates);
+        _certificates.CellFormatting += (_, e) =>
+        {
+            if (e.ColumnIndex < 0 || e.ColumnIndex >= _certificates.Columns.Count || e.Value is not string text)
+                return;
+            if (_certificates.Columns[e.ColumnIndex].Name == "Usage")
+            {
+                e.Value = PlainUsage(text);
+                e.FormattingApplied = true;
+            }
+        };
+        GridHelper.AttachEmptyState(_certificates, () =>
+            _certUnusedOnly.Checked
+                ? "No unused or expired certificates were found.\n\nUntick 'Unused / expired only' above to see all certificates on this computer."
+                : string.IsNullOrWhiteSpace(_certFilter.Text)
+                    ? "No certificates were found on this computer.\n\nClick 'Add certificate file…' at the top to add one."
+                    : "No certificates match your search.\n\nClick 'Clear' or press Esc to show all certificates.");
         GridHelper.AttachRowTone<CertificateHygieneRow>(_certificates, c =>
             c.Usage.Contains("EXPIRED", StringComparison.OrdinalIgnoreCase) ? RowTone.Bad
             : c.IsExpired || c.Usage.StartsWith("Superseded", StringComparison.Ordinal) || c.Usage == "Unused" ? RowTone.Warn
             : RowTone.Good);
-        _removeUnusedCert.Text = "Remove unused cert…"; _removeUnusedCert.Click += (_, _) => RemoveSelectedUnusedCert();
+        _removeUnusedCert.Text = "Remove an unused certificate…"; _removeUnusedCert.Click += (_, _) => RemoveSelectedUnusedCert();
         _certDetails.Text = "Certificate details…"; _certDetails.Click += (_, _) => InspectSelectedMachineCert();
-        _openCsrCerts.Text = "Generate CSR / Complete…"; _openCsrCerts.Click += (_, _) => OpenCsrDialog();
-        var certBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _removeUnusedCert, _certDetails, _openCsrCerts);
+        _createSelfSignedCert.Text = "Make a test certificate (advanced)…"; _createSelfSignedCert.Click += (_, _) => OpenCreateSelfSignedDialog();
+        _openCsrCerts.Text = "Ask a provider for a new certificate (advanced)…"; _openCsrCerts.Click += (_, _) => OpenCsrDialog();
+        var certMoreBtn = CreateMoreToolsButton(
+            _openCsrCerts, _createSelfSignedCert, new ToolStripSeparator(), _removeUnusedCert);
+        var addCertFileBtn = new Button { Text = "Add certificate file…" };
+        addCertFileBtn.Click += (_, _) => ImportPfx();
+        var certExportBtn = new Button { Text = "Export CSV…" }; certExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_certificates, this, $"Certificates-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        var certBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _certDetails, addCertFileBtn, certExportBtn, certMoreBtn);
+        GridHelper.StylePrimaryButton(_certDetails, minWidth: 170);
+        _toolTip.SetToolTip(_certDetails, "See the full details of the selected certificate");
+        _toolTip.SetToolTip(addCertFileBtn, "Add a certificate file (.pfx) to this computer");
+        _toolTip.SetToolTip(certMoreBtn, "More certificate options for IT staff");
+        var certHeader = GridHelper.CreatePageHeader(
+            "My certificates",
+            "The certificates on this computer. A certificate proves a website is really yours and keeps visitor data private.");
         _certTab.Controls.Add(_certificates);
         _certTab.Controls.Add(certFilterBar);
+        _certTab.Controls.Add(certHeader);
         _certTab.Controls.Add(certBar);
+    }
+
+    /// <summary>Builds the "More tools…" button that opens a small menu of advanced actions.</summary>
+    private static Button CreateMoreToolsButton(params ToolStripItem[] items)
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange(items);
+        var button = new Button { Text = "More tools… \u25BE" };
+        GridHelper.StyleButton(button, minWidth: 130);
+        button.Click += (_, _) => menu.Show(button, new Point(0, button.Height));
+        button.Disposed += (_, _) => menu.Dispose();
+        return button;
+    }
+
+    /// <summary>Renames the website grid columns to plain words and hides technical columns by default.</summary>
+    private void ApplyBindingColumns() => ApplyPlainColumns(_bindings, _bindTechnical.Checked, PlainBindingColumns,
+        ("SiteName", "Website"),
+        ("SiteId", "Site number"),
+        ("BindingInformation", "Server address"),
+        ("IpAddress", "IP address"),
+        ("Port", "Port"),
+        ("HostName", "Web address"),
+        ("SslFlags", "Secure mode flags"),
+        ("SslMode", "Secure mode"),
+        ("CertificateThumbprint", "Certificate fingerprint"),
+        ("CertificateStore", "Certificate store"),
+        ("CertificateSubject", "Certificate name"),
+        ("CertificateExpiry", "Certificate ends"),
+        ("CertificateStatus", "What is wrong"),
+        ("LiveTls", "Works?"),
+        ("LiveTlsServed", "Certificate sent out"),
+        ("LiveTlsHostMatch", "Name matches"),
+        ("LiveTlsChainStatus", "Trust check"),
+        ("LiveTlsExpiry", "Sent certificate ends"),
+        ("LiveTlsIssuer", "Issued by"));
+
+    /// <summary>Renames the certificate grid columns to plain words and hides technical columns by default.</summary>
+    private void ApplyCertificateColumns() => ApplyPlainColumns(_certificates, _certTechnical.Checked, PlainCertificateColumns,
+        ("Thumbprint", "Fingerprint"),
+        ("Subject", "Certificate name"),
+        ("Issuer", "Issued by"),
+        ("NotAfter", "Ends on"),
+        ("DnsNames", "Covers these web addresses"),
+        ("HasPrivateKey", "Has secret key"),
+        ("ChainStatus", "Trust check"),
+        ("StoreName", "Store"),
+        ("Usage", "Is it used?"),
+        ("UsedBy", "Used by"));
+
+    private static void ResizePlainGrid(DataGridView grid)
+    {
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        grid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
+        foreach (DataGridViewColumn col in grid.Columns)
+        {
+            if (col.Visible)
+                col.Width = Math.Clamp(col.Width, 68, 420);
+        }
+    }
+
+    private static string PlainCertificateStatus(string status)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return "Not checked yet";
+        if (status.Equals("Present", StringComparison.OrdinalIgnoreCase)) return "Looks good";
+        if (status.Equals("Missing from store", StringComparison.OrdinalIgnoreCase)) return "Certificate is missing";
+        var parts = status
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(part =>
+                part.StartsWith("Expires within", StringComparison.OrdinalIgnoreCase) ? part.Replace("Expires within", "Ends within", StringComparison.OrdinalIgnoreCase)
+                : part.Contains("No private key", StringComparison.OrdinalIgnoreCase) ? "Missing its secret key"
+                : part.Contains("Host mismatch", StringComparison.OrdinalIgnoreCase) ? "Wrong web address"
+                : part.Contains("Expired", StringComparison.OrdinalIgnoreCase) ? "Expired"
+                : part);
+        return string.Join("; ", parts);
+    }
+
+    private static string PlainTlsResult(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "Not tested yet";
+        if (value.StartsWith("Verified", StringComparison.OrdinalIgnoreCase)) return "Works";
+        if (value.StartsWith("Failed", StringComparison.OrdinalIgnoreCase)) return "Does not work";
+        return value;
+    }
+
+    private static string PlainUsage(string usage)
+    {
+        if (string.IsNullOrWhiteSpace(usage)) return "";
+        if (usage.StartsWith("In use", StringComparison.OrdinalIgnoreCase)) return "Yes";
+        if (usage.Contains("Superseded", StringComparison.OrdinalIgnoreCase)) return "No - replaced by a newer one";
+        if (usage.Contains("EXPIRED", StringComparison.OrdinalIgnoreCase)) return "No - expired";
+        if (usage.StartsWith("Unused", StringComparison.OrdinalIgnoreCase)) return "No";
+        return usage;
     }
 
     private void BuildCoverageTab()
     {
         _coverageTab.Padding = new Padding(4);
-        _coverageState.Text = "Plain HTTP endpoints have not been read yet.";
+        _coverageState.Text = "Unsafe web addresses have not been checked yet.";
         _coverageState.Cursor = Cursors.Hand;
-        _coverageState.Click += (_, _) => ShowFullText("HTTP Coverage", _coverageState.Text);
+        _coverageState.Click += (_, _) => ShowFullText("Unsafe web addresses", _coverageState.Text);
         var coverageBanner = GridHelper.CreateBanner(_coverageState);
         var coverageFilterBar = GridHelper.CreateFilterBar(
-            "Filter endpoints by site, host, port, HTTPS binding, or assessment…", out _coverageFilter);
+            "Search by website, web address, or problem…", out _coverageFilter, _coverageTechnical);
         _coverageFilter.TextChanged += (_, _) => ApplyCoverageFilter();
+        _coverageTechnical.CheckedChanged += (_, _) => ApplyCoverageFilter();
         GridHelper.Configure(_plainHttpGrid);
+        _plainHttpGrid.CellFormatting += FormatAdvancedCell;
+        GridHelper.AttachEmptyState(_plainHttpGrid, () =>
+            string.IsNullOrWhiteSpace(_coverageFilter.Text)
+                ? "No unsafe addresses were found.\n\nEvery website uses a secure address (HTTPS), or has no web address yet."
+                : "No addresses match your search.\n\nClick 'Clear' or press Esc to show all addresses.");
         GridHelper.AttachRowTone<PlainHttpEndpointRow>(_plainHttpGrid, r =>
             r.Assessment == "No HTTPS" ? RowTone.Bad
             : r.Assessment == "Plain HTTP alongside HTTPS" ? RowTone.Warn
             : RowTone.Normal);
-        var openIis = new Button { Text = "Open IIS Manager…" };
+        var openIis = new ToolStripMenuItem("Open IIS Manager…");
         openIis.Click += (_, _) => OpenIisManager();
-        var applyPolicy = new Button { Text = "Apply HSTS / HTTPS redirect…" };
+        var applyPolicy = new Button { Text = "Send visitors to the secure address…" };
         applyPolicy.Click += (_, _) => ApplyHttpsPolicyToSelectedSite();
-        var restorePolicy = new Button { Text = "Restore web.config…" };
+        var restorePolicy = new ToolStripMenuItem("Undo web.config change…");
         restorePolicy.Click += (_, _) => RestoreHttpsPolicy();
+        var coverageMoreBtn = CreateMoreToolsButton(restorePolicy, openIis);
+        var coverageExportBtn = new Button { Text = "Export CSV…" }; coverageExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_plainHttpGrid, this, $"HTTP-Coverage-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        _checkEndpoints.Text = "Check addresses now";
         _checkEndpoints.Click += (_, _) => CheckCoverageEndpoints();
         var coverageBar = GridHelper.CreateActionFlowBar(
-            DockStyle.Bottom, FlowDirection.RightToLeft, openIis, _checkEndpoints, applyPolicy, restorePolicy);
+            DockStyle.Bottom, FlowDirection.RightToLeft, applyPolicy, _checkEndpoints, coverageExportBtn, coverageMoreBtn);
+        GridHelper.StylePrimaryButton(applyPolicy, minWidth: 245);
+        _toolTip.SetToolTip(applyPolicy, "Adds a rule to the website settings that sends HTTP visitors to the secure address. It also turns on HSTS (a browser security header).");
+        _toolTip.SetToolTip(_checkEndpoints, "Visits each unsafe address to see what it sends back");
+        _toolTip.SetToolTip(coverageMoreBtn, "More options for staff");
+        var coverageHeader = GridHelper.CreatePageHeader(
+            "Unsafe web addresses (advanced)",
+            "Websites that still open on an unsafe address. Browsers warn visitors when a site has no secure address.");
         _coverageTab.Controls.Add(_plainHttpGrid);
         _coverageTab.Controls.Add(coverageFilterBar);
         _coverageTab.Controls.Add(coverageBanner);
+        _coverageTab.Controls.Add(coverageHeader);
         _coverageTab.Controls.Add(coverageBar);
     }
 
@@ -133,7 +365,7 @@ public sealed partial class MainForm
         }
 
         _checkEndpoints.Enabled = false;
-        _checkEndpoints.Text = "Checking endpoints…";
+        _checkEndpoints.Text = "Checking addresses…";
         var answered = 0;
         try
         {
@@ -154,7 +386,7 @@ public sealed partial class MainForm
         }
         finally
         {
-            _checkEndpoints.Text = "Check endpoints";
+            _checkEndpoints.Text = "Check addresses now";
             _checkEndpoints.Enabled = true;
         }
     }
@@ -225,7 +457,7 @@ public sealed partial class MainForm
 
         if (row.PhysicalPath.Length == 0)
         {
-            Notify("The IIS site root folder is unknown, so its web.config cannot be found. Refresh IIS first.",
+            Notify("The website folder is not known, so its web.config cannot be found. Click 'Check again' at the top first.",
                 "Restore web.config");
             return;
         }
@@ -264,28 +496,45 @@ public sealed partial class MainForm
     private void BuildMappingsTab()
     {
         _mapTab.Padding = new Padding(4);
-        _mappingState.Text = "HTTP.sys mapping discovery has not run yet.";
+        _mappingState.Text = "The list Windows uses for secure websites has not been checked yet.";
         _mappingState.Cursor = Cursors.Hand;
-        _mappingState.Click += (_, _) => ShowFullText("HTTP.sys Discovery Status", _mappingState.Text);
+        _mappingState.Click += (_, _) => ShowFullText("What visitors see", _mappingState.Text);
         var mapBanner = GridHelper.CreateBanner(_mappingState);
         _hideDevHttpSys.Checked = _settings.HideDevHttpSysPorts;
         _httpSysIssuesOnly.Checked = _settings.HttpSysIssuesOnly;
-        var mapFilterBar = GridHelper.CreateFilterBar("Filter HTTP.sys mappings by endpoint, binding, certificate, or status…", out _mapFilter, _hideDevHttpSys, _httpSysIssuesOnly);
+        var mapFilterBar = GridHelper.CreateFilterBar("Search by website, certificate, or result…", out _mapFilter, _mapTechnical, _hideDevHttpSys, _httpSysIssuesOnly);
         _mapFilter.TextChanged += (_, _) => ApplyMappingsFilter();
+        _mapTechnical.CheckedChanged += (_, _) => ApplyMappingsFilter();
         _hideDevHttpSys.CheckedChanged += (_, _) => { SaveFilterPreferences(); ApplyMappingsFilter(); };
         _httpSysIssuesOnly.CheckedChanged += (_, _) => { SaveFilterPreferences(); ApplyMappingsFilter(); };
         GridHelper.Configure(_mappings);
+        _mappings.CellFormatting += FormatAdvancedCell;
+        GridHelper.AttachEmptyState(_mappings, () =>
+            _httpSysIssuesOnly.Checked
+                ? "No problems were found.\n\nUntick 'Problems only' above to see every address."
+                : string.IsNullOrWhiteSpace(_mapFilter.Text)
+                    ? "No secure addresses were read from Windows yet.\n\nClick 'Check again' at the top."
+                    : "No addresses match your search.\n\nClick 'Clear' or press Esc to show all addresses.");
         GridHelper.AttachRowTone<SslMappingRow>(_mappings, m =>
             m.Status.StartsWith("MISMATCH", StringComparison.OrdinalIgnoreCase) || m.Status.StartsWith("No HTTP.sys", StringComparison.OrdinalIgnoreCase)
                 ? RowTone.Bad
                 : SslMappingReconciler.IsIssue(m) ? RowTone.Warn
                 : RowTone.Good);
-        _syncHttpSys.Text = "Sync HTTP.sys to IIS…"; _syncHttpSys.Click += (_, _) => SyncSelectedHttpSysMapping();
-        _deleteOrphanMapping.Text = "Remove orphan mapping…"; _deleteOrphanMapping.Click += (_, _) => DeleteSelectedOrphanMapping();
-        var mapBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _deleteOrphanMapping, _syncHttpSys);
+        _syncHttpSys.Text = "Make Windows match IIS…"; _syncHttpSys.Click += (_, _) => SyncSelectedHttpSysMapping();
+        _deleteOrphanMapping.Text = "Remove this extra entry…"; _deleteOrphanMapping.Click += (_, _) => DeleteSelectedOrphanMapping();
+        var mapExportBtn = new Button { Text = "Export CSV…" }; mapExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_mappings, this, $"Windows-SSL-Mappings-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        var mapMoreBtn = CreateMoreToolsButton(_deleteOrphanMapping);
+        var mapBar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, _syncHttpSys, mapExportBtn, mapMoreBtn);
+        GridHelper.StylePrimaryButton(_syncHttpSys, minWidth: 190);
+        _toolTip.SetToolTip(_syncHttpSys, "Copies the certificate from the IIS website to the Windows entry that visitors use");
+        _toolTip.SetToolTip(mapMoreBtn, "More options for the selected entry");
+        var mapHeader = GridHelper.CreatePageHeader(
+            "What visitors see (advanced)",
+            "The certificates Windows really sends to visitors. This should match what IIS says. Rows that do not match show in red.");
         _mapTab.Controls.Add(_mappings);
         _mapTab.Controls.Add(mapFilterBar);
         _mapTab.Controls.Add(mapBanner);
+        _mapTab.Controls.Add(mapHeader);
         _mapTab.Controls.Add(mapBar);
     }
 
@@ -308,7 +557,7 @@ public sealed partial class MainForm
 
         try
         {
-            _status.Text = "Importing PFX into LocalMachine\\My…";
+            _status.Text = "Adding the certificate file to this computer…";
             var imported = await Task.Run(() =>
             {
                 using var cert = X509CertificateLoader.LoadPkcs12FromFile(
@@ -350,8 +599,8 @@ public sealed partial class MainForm
         if ((binding.SslFlags & 2) != 0)
         {
             Refuse(
-                "This binding uses Central Certificate Store (CCS). Manage its store file in the Central Certificate Store or Renewal Posture tab, or convert its SSL mode first.",
-                "CCS binding");
+                "This website address uses the shared certificate folder. Manage its file on the Shared folder tab, or change the secure mode first.",
+                "Shared folder address");
             return;
         }
 
@@ -398,13 +647,17 @@ public sealed partial class MainForm
                 $"hostname on {endpoint}. These other bindings share that certificate:\n" + list + "\n\n";
         }
 
-        var preview =
-            $"Website: {binding.SiteName}\nBinding: {binding.BindingInformation}\n" +
-            $"SSL mode: {binding.SslMode}\nSSL flags (full integer): {binding.SslFlags}\n\n" +
-            $"New certificate: {cert.Subject}\nThumbprint: {cert.Thumbprint}\nExpires: {cert.NotAfter:yyyy-MM-dd}\n\n" +
-            sharedWarning +
-            "The existing SSL flags, IP, port, hostname, and SNI mode will be preserved.\n" +
-            "A backup will be created automatically before applying. Continue?";
+        var preview = _easyMode
+            ? $"Put this certificate on '{binding.SiteName}' ({binding.DisplayHost})?\n\n" +
+              $"Certificate: {cert.Subject}\nGood until: {cert.NotAfter:yyyy-MM-dd}\n\n" +
+              sharedWarning +
+              "MICRO saves a safety backup copy first so you can undo this anytime."
+            : $"Website: {binding.SiteName}\nBinding: {binding.BindingInformation}\n" +
+              $"SSL mode: {binding.SslMode}\nSSL flags (full integer): {binding.SslFlags}\n\n" +
+              $"New certificate: {cert.Subject}\nThumbprint: {cert.Thumbprint}\nExpires: {cert.NotAfter:yyyy-MM-dd}\n\n" +
+              sharedWarning +
+              "The existing SSL flags, IP, port, hostname, and SNI mode will be preserved.\n" +
+              "A backup will be created automatically before applying. Continue?";
 
         if (!Confirm("Review SSL assignment", preview))
             return;
@@ -490,6 +743,133 @@ public sealed partial class MainForm
             "SSL mode updated",
             ["Backups & Rollback recorded the previous flags and certificate."],
             journal: new JournalRequest("SSL mode change", $"{binding.SiteName} ({binding.BindingInformation})"));
+    }
+
+    /// <summary>
+    /// Adds one HTTP or HTTPS binding to a chosen website. The dialog checks the input first; the
+    /// service takes the backup, writes the binding, reads IIS back, and writes the journal.
+    /// </summary>
+    private void AddBinding() => AddBinding(null, null);
+
+    private async void AddBinding(string? preselectedSite, string? preselectedHost)
+    {
+        if (!CanChangeBinding()) return;
+
+        IReadOnlyList<string> siteNames;
+        try
+        {
+            siteNames = await Task.Run(() => _iis.GetSiteNames());
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) Refuse($"The IIS websites could not be read: {ex.Message}", "Add binding");
+            return;
+        }
+        if (IsDisposed) return;
+
+        if (siteNames.Count == 0)
+        {
+            Notify("IIS has no website yet. Create a website in IIS Manager first.", "Add binding");
+            return;
+        }
+
+        using var dialog = new AddBindingDialog(
+            siteNames,
+            string.IsNullOrWhiteSpace(preselectedSite) ? SelectedBinding()?.SiteName ?? "" : preselectedSite,
+            preselectedHost ?? "");
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Preview is not { } preview)
+            return;
+
+        await RunGuardedWriteAsync(
+            $"Adding IIS binding {preview.BindingInformation}…",
+            () =>
+            {
+                var result = _siteBindings.Create(preview, _backup);
+                return new WriteReport(result.Ok, result.Error, result.Detail, result.Backup?.RecordName);
+            },
+            "",
+            "Add binding failed",
+            "Binding added",
+            [
+                "The change journal records the new binding.",
+                dialog.LaunchCertificateWizard
+                    ? "Opening the 3-step Certificate Wizard next so you can attach a certificate."
+                    : "An HTTPS binding has no certificate until you assign one."
+            ]);
+
+        if (IsDisposed) return;
+
+        if (dialog.ApplyHttpsRedirectAndHsts)
+        {
+            var physicalPath = _coverageRows
+                .FirstOrDefault(r => string.Equals(r.SiteName, preview.SiteName, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(r.PhysicalPath))
+                ?.PhysicalPath ?? "";
+
+            if (physicalPath.Length > 0)
+            {
+                var policySvc = new HttpsPolicyService();
+                var opts = new HttpsPolicyOptions(AddHsts: true, AddRedirect: true);
+                var policyPreview = policySvc.Inspect(preview.SiteName, physicalPath, opts);
+                if (policyPreview.Ok)
+                {
+                    var applied = policySvc.Apply(policyPreview, opts, _settings.BackupFolder);
+                    ChangeJournalService.Record("web.config HTTPS redirect + HSTS", preview.SiteName,
+                        applied.Ok ? applied.Detail : applied.Error,
+                        applied.Ok ? "Applied during Add Binding." : "Not applied.", applied.Ok);
+                }
+            }
+        }
+
+        if (dialog.LaunchCertificateWizard && preview.Protocol.Equals("https", StringComparison.OrdinalIgnoreCase))
+        {
+            var added = _bindingRows.FirstOrDefault(b =>
+                string.Equals(b.SiteName, preview.SiteName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(b.BindingInformation, preview.BindingInformation, StringComparison.OrdinalIgnoreCase));
+            if (added is not null)
+                OpenEasyCertificateWizard(added);
+        }
+    }
+
+    /// <summary>
+    /// Removes the selected binding after a confirmation. The service backs up the configuration,
+    /// removes only that binding, reads IIS back, and writes the journal.
+    /// </summary>
+    private async void RemoveSelectedBinding()
+    {
+        if (!CanChangeBinding()) return;
+
+        if (SelectedBinding() is not { } binding)
+        {
+            Notify("Select a binding row first.", "Remove binding");
+            return;
+        }
+
+        var preview = _siteBindings.InspectRemove(binding.SiteName, binding.Protocol, binding.BindingInformation);
+        if (!preview.Ok)
+        {
+            Refuse(preview.Error, "Remove binding");
+            return;
+        }
+
+        if (!Confirm(
+                "Remove IIS binding",
+                $"Remove {binding.Protocol.ToUpperInvariant()} binding {binding.BindingInformation} from '{binding.SiteName}'?\n\n{preview.Summary}"))
+            return;
+
+        await RunGuardedWriteAsync(
+            $"Removing IIS binding {binding.BindingInformation}…",
+            () =>
+            {
+                var result = _siteBindings.Remove(preview, _backup);
+                return new WriteReport(result.Ok, result.Error, result.Detail, result.Backup?.RecordName);
+            },
+            "",
+            "Remove binding failed",
+            "Binding removed",
+            [
+                "The change journal records the removed binding.",
+                "A copy of applicationHost.config is in the backup folder."
+            ]);
     }
 
     private async void RestartSelectedSite()
@@ -825,6 +1205,61 @@ public sealed partial class MainForm
         dlg.ShowDialog(this);
         if (dlg.AnyCertificateInstalled)
             RefreshData();
+    }
+
+    private void OpenCreateSelfSignedDialog(string? suggestedHost = null)
+    {
+        suggestedHost ??= SelectedBinding()?.HostName;
+        using var dlg = new SelfSignedCertDialog(suggestedHost);
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        var options = dlg.BuildOptions();
+        try
+        {
+            if (options.InstallToLocalMachine && !IsAdministrator())
+            {
+                if (!RequireAdmin()) return;
+            }
+
+            var service = new SelfSignedCertService();
+            var result = service.Create(options);
+            if (!result.Ok)
+            {
+                Refuse(result.Error, "Certificate creation failed");
+                ChangeJournalService.Record("Create self-signed cert", options.CommonName, result.Error, "Not applied.", false);
+                return;
+            }
+
+            var destinationSummary = (options.InstallToLocalMachine, string.IsNullOrEmpty(result.OutputPath)) switch
+            {
+                (true, false) => $"Installed into LocalMachine\\My and exported to {result.OutputPath}",
+                (true, true) => "Installed into LocalMachine\\My",
+                _ => $"Exported to {result.OutputPath}"
+            };
+
+            ChangeJournalService.Record(
+                "Create self-signed cert",
+                result.Thumbprint,
+                $"{result.Subject} ({options.KeyAlgorithm}, valid until {result.NotAfter:yyyy-MM-dd})",
+                destinationSummary,
+                true);
+
+            if (options.InstallToLocalMachine)
+                RefreshData();
+
+            Notify(
+                $"Self-signed certificate created (pure C#).\n\n" +
+                $"Subject: {result.Subject}\n" +
+                $"Thumbprint: {result.Thumbprint}\n" +
+                $"Valid until: {result.NotAfter:yyyy-MM-dd}\n" +
+                $"Destination: {destinationSummary}",
+                "Self-signed certificate created");
+        }
+        finally
+        {
+            options.PfxPassword?.Dispose();
+        }
     }
 
     private async void SyncSelectedHttpSysMapping()

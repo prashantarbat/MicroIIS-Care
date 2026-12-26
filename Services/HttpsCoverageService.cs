@@ -176,7 +176,7 @@ public static class HttpsCoverageService
     public static string Summarize(IReadOnlyList<PlainHttpEndpointRow> rows)
     {
         if (rows.Count == 0)
-            return "No plain HTTP endpoints found. Every IIS website keeps its traffic on HTTPS, or has no bindings.";
+            return "No plain HTTP endpoints found. Every website uses a secure address (HTTPS), or has no web address yet.";
 
         var sites = rows.Select(r => r.SiteName).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var sitesWithoutHttps = rows
@@ -186,6 +186,6 @@ public static class HttpsCoverageService
             .Count();
 
         return $"{rows.Count} plain HTTP endpoint(s) on {sites} site(s); {sitesWithoutHttps} site(s) have no HTTPS binding. " +
-               "Add an HTTPS binding or remove the HTTP endpoint in IIS Manager, then select Refresh IIS.";
+               "Add a secure address in IIS Manager or remove the unsafe address, then click 'Check again' at the top.";
     }
 }

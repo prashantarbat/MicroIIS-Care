@@ -231,15 +231,15 @@ public static class RenewalService
     public static string Describe(IReadOnlyList<RenewalRow> rows, int windowDays = 30)
     {
         if (rows.Count == 0)
-            return "Renewal posture (read-only) has not been read yet.";
+            return "Certificates to renew have not been checked yet.";
 
         var due = rows.Count(r => r.Due == "Yes");
         var unknown = rows.Count(r => r.Due == "Unknown");
         var probed = rows.Count(r => r.ProbeExpiry.Length > 0);
         var handoffReady = rows.Count(r => r.HandoffReady);
 
-        return $"Renewal posture (read-only, {Math.Clamp(windowDays, 1, 365)}-day window): {rows.Count} HTTPS binding(s); " +
-               $"{due} due for renewal, {unknown} without expiry data, {handoffReady} ready in handoff. " +
-               $"{probed} binding(s) carry TLS probe data.";
+        return $"{rows.Count} secure website address(es) found: {due} need a new certificate now, " +
+               $"{unknown} have no end date, {handoffReady} have a new file ready to use. " +
+               $"{probed} were checked from the visitor side. MICRO warns you {Math.Clamp(windowDays, 1, 365)} day(s) before a certificate ends.";
     }
 }

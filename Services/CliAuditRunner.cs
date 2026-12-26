@@ -19,6 +19,7 @@ public static class CliAuditRunner
 
     public static bool ShouldHandle(string[] args) =>
         args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("-h", StringComparison.OrdinalIgnoreCase));
 
@@ -34,6 +35,7 @@ public static class CliAuditRunner
 
         var runTls = args.Any(a => a.Equals("--tls", StringComparison.OrdinalIgnoreCase));
         var runProtocolAudit = args.Any(a => a.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
+        var renewAcme = args.Any(a => a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase));
         var failOnWarn = args.Any(a => a.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
         var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
         var exportPath = GetFlagValue(args, "--export");
@@ -69,17 +71,52 @@ public static class CliAuditRunner
             settings = (settings with { RenewalWindowDays = w }).Normalized();
 
         if (!jsonStdout)
-            Console.WriteLine($"MICRON IIS SSL Manager V{AppInfo.Version} — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
+            Console.WriteLine($"MICRO-ISS-Manager V{AppInfo.Version} — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
 
         IReadOnlyList<BindingRecord> bindings;
+        var iisService = new IisService();
         try
         {
-            bindings = new IisService().GetHttpsBindings(settings.RenewalWindowDays);
+            bindings = iisService.GetHttpsBindings(settings.RenewalWindowDays);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"ERROR: IIS discovery failed (ensure Administrator / IIS rights): {ex.Message}");
             return 3;
+        }
+
+        var acmeFindings = new List<HealthFinding>();
+        if (renewAcme)
+        {
+            var backupSvc = new BackupService(settings.BackupFolder);
+            var acmeRes = AcmeClientService.RenewDueEntriesAsync(
+                iisService,
+                backupSvc,
+                bindings,
+                settings.RenewalWindowDays,
+                msg => { if (!jsonStdout) Console.WriteLine(msg); }).GetAwaiter().GetResult();
+
+            if (!jsonStdout && acmeRes.CheckedCount > 0)
+                Console.WriteLine($"ACME auto-renewal: {acmeRes.RenewedCount} renewed, {acmeRes.FailedCount} failed.");
+
+            foreach (var msg in acmeRes.Messages)
+            {
+                if (!jsonStdout)
+                    Console.WriteLine($"  {msg}");
+                if (msg.StartsWith("FAILED", StringComparison.OrdinalIgnoreCase))
+                {
+                    acmeFindings.Add(new HealthFinding
+                    {
+                        Severity = "Critical",
+                        Category = "ACME auto-renewal failed",
+                        Target = "Let's Encrypt",
+                        Message = msg
+                    });
+                }
+            }
+
+            if (acmeRes.RenewedCount > 0)
+                bindings = iisService.GetHttpsBindings(settings.RenewalWindowDays);
         }
 
         IReadOnlyList<PlainHttpBinding> plainHttp;
@@ -137,9 +174,35 @@ public static class CliAuditRunner
         }
 
         var detailedFindings = IisService.AnalyzeDetailedHealth(bindings, httpSys, ccs, ccsRows).ToList();
+        detailedFindings.AddRange(acmeFindings);
         detailedFindings.AddRange(HttpsCoverageService.Analyze(bindings, plainHttp));
         if (TlsHardeningService.Audit(new WindowsRegistryStore()) is { } hardeningFinding)
             detailedFindings.Add(hardeningFinding);
+
+        var patchResult = new IisPatchService().Check();
+        if (patchResult.NeedsPatch)
+        {
+            var missing = patchResult.Items
+                .Where(item => item.State == IisPatchState.MissingPatch)
+                .Select(item => string.IsNullOrEmpty(item.CvssScore) ? item.Cve : $"{item.Cve} (CVSS {item.CvssScore})");
+            detailedFindings.Add(new HealthFinding
+            {
+                Severity = "Critical",
+                Category = "Missing IIS security patch",
+                Target = "IIS on this server",
+                Message = $"{patchResult.Headline} Missing: {string.Join(", ", missing)}."
+            });
+        }
+        else if (patchResult.NeedsRestart)
+        {
+            detailedFindings.Add(new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "Restart needed for IIS security update",
+                Target = "Windows",
+                Message = patchResult.Headline
+            });
+        }
         detailedFindings.AddRange(dataWarnings.Select(warning => new HealthFinding
         {
             Severity = "Warning",
@@ -219,9 +282,24 @@ public static class CliAuditRunner
                 findingStrings);
 
             var ext = Path.GetExtension(exportPath).ToLowerInvariant();
-            if (ext == ".json") ReportExportService.ExportJson(exportPath, snap);
-            else if (ext == ".csv") ReportExportService.ExportCsv(exportPath, snap);
-            else ReportExportService.ExportHtml(exportPath, snap);
+            if (ext == ".zip")
+            {
+                var bundle = DiagnosticsBundleService.Export(exportPath, snap, settings, extraWarnings: dataWarnings);
+                if (!bundle.Ok)
+                    Console.Error.WriteLine($"WARNING: Diagnostics bundle export failed: {bundle.Error}");
+            }
+            else if (ext == ".json")
+            {
+                ReportExportService.ExportJson(exportPath, snap);
+            }
+            else if (ext == ".csv")
+            {
+                ReportExportService.ExportCsv(exportPath, snap);
+            }
+            else
+            {
+                ReportExportService.ExportHtml(exportPath, snap);
+            }
 
             if (!jsonStdout)
                 Console.WriteLine($"Exported audit report: {exportPath}");
@@ -246,7 +324,16 @@ public static class CliAuditRunner
                     Findings = detailedFindings.Count,
                     Critical = criticalCount,
                     Warnings = warnCount,
-                    RenewalsDue = dueRenewals
+                    RenewalsDue = dueRenewals,
+                    MissingIisPatches = patchResult.MissingCount
+                },
+                IisPatches = new
+                {
+                    patchResult.Headline,
+                    patchResult.MissingCount,
+                    MissingCves = patchResult.Items
+                        .Where(i => i.State == IisPatchState.MissingPatch)
+                        .Select(i => new { i.Cve, i.CvssDisplay, i.CvssScore })
                 },
                 Findings = detailedFindings,
                 Renewals = renewals
@@ -271,6 +358,7 @@ public static class CliAuditRunner
                 Critical = criticalCount,
                 Warnings = warnCount,
                 RenewalsDue = dueRenewals,
+                MissingIisPatches = patchResult.MissingCount,
                 Findings = detailedFindings.Select(f => new { f.Severity, f.Category, f.Target, f.Message })
             }).GetAwaiter().GetResult();
 
@@ -315,18 +403,19 @@ public static class CliAuditRunner
     private static void PrintUsage()
     {
         Console.WriteLine("""
-            MICRON IIS SSL Manager — CLI Audit Mode
+            MICRO-ISS-Manager — CLI Audit Mode
 
             Usage:
-              MICRON-IIS-SSL-Manager.exe --audit [options]
+              MICRO-ISS-Manager.exe --audit [options]
 
             Options:
               --audit           Run headless IIS/SSL audit without launching GUI.
+              --renew-acme      Auto-renew managed Let's Encrypt certs inside renewal window.
               --tls             Probe live TLS (SNI) certificate on every HTTPS binding.
               --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
-              --farm <servers>  Audit comma-separated servers via WinRM and flag drift.
+              --farm <servers>  Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
               --webhook <url>   POST the audit summary as JSON to this URL.
-              --export <path>   Write JSON (.json), CSV (.csv), or HTML (.html) report.
+              --export <path>   Write .json, .csv, .html, or full diagnostics .zip bundle.
               --window <days>   Override renewal warning window (1-365 days).
               --fail-on-warn    Return exit code 2 on Warnings or due renewals too.
               --json            Write structured JSON audit summary to stdout.

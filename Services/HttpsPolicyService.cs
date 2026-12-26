@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using MicronIISSSLManager.Models;
@@ -13,7 +14,7 @@ namespace MicronIISSSLManager.Services;
 /// back again before the change is reported as done. Nothing here needs IIS, so the tests run on
 /// plain folders.
 /// </summary>
-public sealed class HttpsPolicyService
+public sealed partial class HttpsPolicyService
 {
     public const string HstsHeaderName = "Strict-Transport-Security";
     public const string HstsValue = "max-age=31536000";
@@ -22,6 +23,10 @@ public sealed class HttpsPolicyService
 
     private static readonly JsonSerializerOptions RecordOptions = new() { WriteIndented = true };
     private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    // Legacy declarations such as windows-1252 need the code-page encodings, which .NET does not
+    // load by default.
+    static HttpsPolicyService() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     /// <summary>Reads and validates a site's web.config and builds the text that would be written.</summary>
     public HttpsPolicyPreview Inspect(string siteName, string wwwRoot, HttpsPolicyOptions options)
@@ -43,9 +48,9 @@ public sealed class HttpsPolicyService
         {
             try
             {
-                original = File.ReadAllText(path);
+                original = ReadText(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 return Fail(siteName, path, $"Could not read web.config: {ex.Message}");
             }
@@ -103,7 +108,7 @@ public sealed class HttpsPolicyService
             if (preview.FileExists)
             {
                 if (!File.Exists(target) ||
-                    !string.Equals(File.ReadAllText(target), preview.OriginalText, StringComparison.Ordinal))
+                    !string.Equals(ReadText(target), preview.OriginalText, StringComparison.Ordinal))
                     return new HttpsPolicyResult(false,
                         $"{target} changed after the preview. Open the preview again and retry. Nothing was written.", "", null);
 
@@ -153,7 +158,7 @@ public sealed class HttpsPolicyService
                 $"Updated {target}. Backup: {backup.BackupPath}. Restart the site or recycle its application pool to load the change.",
                 backup);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             if (written)
                 Restore(target, original);
@@ -330,7 +335,7 @@ public sealed class HttpsPolicyService
         XDocument document;
         try
         {
-            document = XDocument.Parse(File.ReadAllText(path));
+            document = XDocument.Parse(ReadText(path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
         {
@@ -425,12 +430,76 @@ public sealed class HttpsPolicyService
                     new XAttribute("redirectType", "Permanent"))));
         }
 
+        // The write always uses UTF-8, so a declaration from a legacy file must be changed too.
+        // A kept windows-1252 declaration would describe the old bytes, not the new ones.
+        if (document.Declaration is not null)
+            document.Declaration.Encoding = "utf-8";
+
         // XDocument.ToString() omits the XML declaration, so put it back when the file had one.
         var body = document.ToString();
         return document.Declaration is null
             ? body
             : document.Declaration + Environment.NewLine + body;
     }
+
+    /// <summary>
+    /// Reads a file with the encoding its own declaration names, or with the byte-order mark when
+    /// one is present. The result is plain text; the write converts it to UTF-8 and changes the
+    /// declaration to match, so the declaration never names an encoding the bytes do not use.
+    /// </summary>
+    private static string ReadText(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length == 0)
+            return "";
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            return bytes.Length >= 4 && bytes[2] == 0 && bytes[3] == 0
+                ? Encoding.UTF32.GetString(bytes, 4, bytes.Length - 4)
+                : Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+
+        var declared = DeclaredEncodingName(bytes);
+        if (declared.Length == 0)
+            return Encoding.UTF8.GetString(bytes);
+
+        Encoding encoding;
+        try
+        {
+            encoding = Encoding.GetEncoding(
+                declared, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            throw new InvalidOperationException(
+                $"The file declares encoding \"{declared}\", which this tool cannot read. " +
+                "Save the file as UTF-8 and try again.", ex);
+        }
+
+        return encoding.GetString(bytes);
+    }
+
+    /// <summary>Reads the encoding name from the XML declaration, or returns an empty string.</summary>
+    private static string DeclaredEncodingName(byte[] bytes)
+    {
+        var head = Encoding.Latin1.GetString(bytes, 0, Math.Min(bytes.Length, 512));
+        var end = head.IndexOf('>', StringComparison.Ordinal);
+        if (end >= 0)
+            head = head[..end];
+
+        var match = EncodingDeclaration().Match(head);
+        return match.Success ? match.Groups[1].Value.Trim() : "";
+    }
+
+    [GeneratedRegex("""encoding\s*=\s*["']([^"']+)["']""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EncodingDeclaration();
 
     private static XElement Add(XElement parent, string name)
     {

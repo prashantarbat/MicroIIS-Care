@@ -2,6 +2,19 @@ using System.ComponentModel;
 
 namespace MicronIISSSLManager.Models;
 
+/// <summary>The change that a binding backup record can undo.</summary>
+public static class BindingBackupActions
+{
+    /// <summary>A certificate assignment: put the previous certificate back.</summary>
+    public const string CertificateAssignment = "Certificate assignment";
+
+    /// <summary>Recorded before a binding was added: restore removes that binding again.</summary>
+    public const string CreateBinding = "Create binding";
+
+    /// <summary>Recorded before a binding was removed: restore adds the binding back.</summary>
+    public const string RemoveBinding = "Remove binding";
+}
+
 /// <summary>
 /// One pre-assignment backup written before a certificate was assigned. It identifies a single
 /// IIS binding and the HTTP.sys mapping it used, which is what a targeted rollback restores.
@@ -30,6 +43,9 @@ public sealed class BindingBackupRecord
 
     public int SslFlags { get; init; }
 
+    /// <summary>What the record was taken before; empty means a certificate assignment.</summary>
+    public string Action { get; init; } = BindingBackupActions.CertificateAssignment;
+
     /// <summary>HTTP.sys key the binding relied on, e.g. <c>ip:port</c>, <c>hostname:port</c>, <c>ccs:port</c>.</summary>
     public string MappingKey { get; init; } = "";
 
@@ -50,6 +66,9 @@ public sealed class BindingBackupRecord
 
     [DisplayName("Binding")]
     public string BindingDisplay => BindingInformation;
+
+    [DisplayName("Recorded change")]
+    public string ActionDisplay => Action.Length == 0 ? "Not recorded (older record)" : Action;
 
     [DisplayName("SSL flags")]
     public int SslFlagsDisplay => SslFlags;

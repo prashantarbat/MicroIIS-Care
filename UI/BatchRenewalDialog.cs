@@ -34,8 +34,8 @@ public sealed class BatchRenewalDialog : Form
     private readonly TlsProbeService _probe;
     private readonly DataGridView _grid = new();
     private readonly TextBox _password = new() { UseSystemPasswordChar = true, Width = 200 };
-    private readonly Button _rescan = new() { Text = "Re-scan handoff" };
-    private readonly Button _commit = new() { Text = "Renew selected…" };
+    private readonly Button _rescan = new() { Text = "Check the folder again" };
+    private readonly Button _commit = new() { Text = "Renew checked websites…" };
     private readonly Button _close = new() { Text = "Close" };
     private readonly Label _summary = new();
     private List<BatchItem> _items = new();
@@ -60,7 +60,7 @@ public sealed class BatchRenewalDialog : Form
         _handoff = handoff;
         _probe = probe;
 
-        Text = "Batch renewal from handoff folder";
+        Text = "Renew several certificates at once";
         GridHelper.ApplyAppIcon(this);
         Width = 1080;
         Height = 600;
@@ -72,18 +72,18 @@ public sealed class BatchRenewalDialog : Form
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells;
         _grid.AutoGenerateColumns = false;
         _grid.Columns.AddRange(
-            new DataGridViewCheckBoxColumn { HeaderText = "Run", DataPropertyName = nameof(BatchItem.Selected), Width = 46 },
-            new DataGridViewTextBoxColumn { HeaderText = "Site", DataPropertyName = nameof(BatchItem.SiteName), ReadOnly = true },
-            new DataGridViewTextBoxColumn { HeaderText = "Binding", DataPropertyName = nameof(BatchItem.BindingInformation), ReadOnly = true },
-            new DataGridViewTextBoxColumn { HeaderText = "Host", DataPropertyName = nameof(BatchItem.HostName), ReadOnly = true },
-            new DataGridViewTextBoxColumn { HeaderText = "Mode", DataPropertyName = nameof(BatchItem.Mode), ReadOnly = true },
-            new DataGridViewTextBoxColumn { HeaderText = "Dry-run plan", DataPropertyName = nameof(BatchItem.PlanStatus), ReadOnly = true },
-            new DataGridViewTextBoxColumn { HeaderText = "Outcome", DataPropertyName = nameof(BatchItem.Outcome), ReadOnly = true });
+            new DataGridViewCheckBoxColumn { HeaderText = "Renew?", DataPropertyName = nameof(BatchItem.Selected), Width = 62 },
+            new DataGridViewTextBoxColumn { HeaderText = "Website", DataPropertyName = nameof(BatchItem.SiteName), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Address", DataPropertyName = nameof(BatchItem.BindingInformation), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Web address", DataPropertyName = nameof(BatchItem.HostName), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Where the certificate lives", DataPropertyName = nameof(BatchItem.Mode), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "What will happen", DataPropertyName = nameof(BatchItem.PlanStatus), ReadOnly = true },
+            new DataGridViewTextBoxColumn { HeaderText = "Result", DataPropertyName = nameof(BatchItem.Outcome), ReadOnly = true });
 
         var pwdBar = GridHelper.CreateActionFlowBar(
             DockStyle.Top,
             FlowDirection.LeftToRight,
-            new Label { Text = "Optional PFX password:", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
+            new Label { Text = "Password for the new .pfx files (if they have one):", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
             _password,
             _rescan);
 
@@ -92,6 +92,7 @@ public sealed class BatchRenewalDialog : Form
             FlowDirection.RightToLeft,
             _close,
             _commit);
+        GridHelper.StylePrimaryButton(_commit, minWidth: 145);
 
         _rescan.Click += (_, _) => ScanPlans();
         _commit.Click += async (_, _) => await CommitSelectedAsync();
@@ -135,9 +136,9 @@ public sealed class BatchRenewalDialog : Form
                 SiteName = row.SiteName,
                 BindingInformation = row.BindingInformation,
                 HostName = row.HostName,
-                Mode = row.UsesCcs ? "CCS store file" : "LocalMachine",
+                Mode = row.UsesCcs ? "Shared certificate folder" : "On this server",
                 PlanStatus = plan.Ready ? plan.Summary : $"Not ready: {plan.Error}",
-                Outcome = plan.Ready ? "Pending" : "Skipped",
+                Outcome = plan.Ready ? "Waiting" : "Skipped",
                 Row = row,
                 Binding = binding,
                 Ready = plan.Ready
@@ -146,7 +147,7 @@ public sealed class BatchRenewalDialog : Form
 
         _grid.DataSource = new BindingList<BatchItem>(_items);
         var readyCount = _items.Count(i => i.Ready);
-        _summary.Text = $"Scanned {_items.Count} binding(s) against {_handoffFolder}: {readyCount} ready for renewal.";
+        _summary.Text = $"Checked {_items.Count} website address(es) in {_handoffFolder}. {readyCount} are ready to renew. Check the boxes you want, then click 'Renew checked websites…'.";
         _commit.Enabled = readyCount > 0;
     }
 
@@ -156,14 +157,14 @@ public sealed class BatchRenewalDialog : Form
         var targets = _items.Where(i => i.Selected && i.Ready).ToList();
         if (targets.Count == 0)
         {
-            MessageBox.Show(this, "No ready bindings are checked.", "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "No ready website is checked. Check at least one website first.", "Nothing checked", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         if (MessageBox.Show(
                 this,
-                $"Commit {targets.Count} renewal(s) sequentially?\n\nEach change records its own backup first and probes TLS afterwards.",
-                "Confirm batch renewal",
+                $"Renew {targets.Count} website(s) now?\n\nMICRON will do them one at a time. It saves a backup copy before each change, then tests the website after.",
+                "Confirm renewal",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning) != DialogResult.Yes)
         {
@@ -221,18 +222,18 @@ public sealed class BatchRenewalDialog : Form
                 {
                     var probe = await _probe.ProbeAsync(item.Binding);
                     item.Outcome = probe.Succeeded && IisService.Normalize(probe.ServedThumbprint) == IisService.Normalize(writtenThumb)
-                        ? $"Done + TLS verified ({probe.ServedThumbprint[..Math.Min(12, probe.ServedThumbprint.Length)]}…)"
-                        : $"Done ({RenewalRunService.DescribeServed(writtenThumb, probe)})";
+                        ? $"Renewed and tested ({probe.ServedThumbprint[..Math.Min(12, probe.ServedThumbprint.Length)]}…)"
+                        : $"Renewed ({RenewalRunService.DescribeServed(writtenThumb, probe)})";
                 }
                 else
                 {
-                    item.Outcome = "Done";
+                    item.Outcome = "Renewed";
                 }
 
                 _grid.Refresh();
             }
 
-            _summary.Text = $"Batch complete: {targets.Count(t => t.Outcome.StartsWith("Done", StringComparison.Ordinal))} of {targets.Count} committed.";
+            _summary.Text = $"Finished: {targets.Count(t => t.Outcome.StartsWith("Renewed", StringComparison.Ordinal))} of {targets.Count} website(s) renewed.";
         }
         finally
         {

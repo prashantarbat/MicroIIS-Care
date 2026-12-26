@@ -13,6 +13,7 @@ internal sealed class LabSite : IDisposable
     private readonly long _siteId;
 
     public string Name { get; }
+    public long SiteId => _siteId;
     public int Port { get; }
     public string Root { get; }
 

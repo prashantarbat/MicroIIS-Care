@@ -44,6 +44,18 @@ public sealed class AppSettingsServiceTests : IDisposable
         Assert.Equal(invalidJson, File.ReadAllText(preserved[0]));
     }
 
+    [Fact]
+    public void EasyModeDefaultsToTrueAndPersistsWhenToggled()
+    {
+        Directory.CreateDirectory(_root);
+        var service = new AppSettingsService(SettingsPath);
+
+        Assert.True(service.Load().Settings.EasyMode);
+        var save = service.Save(new AppSettings { EasyMode = false });
+        Assert.True(save.Ok, save.Error);
+        Assert.False(service.Load().Settings.EasyMode);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

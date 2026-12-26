@@ -20,7 +20,10 @@ public enum HelpTopicKey
     HttpCoverage = 13,
     Journal = 14,
     TlsHardening = 15,
-    Baseline = 16
+    Baseline = 16,
+    CisChecklist = 17,
+    AcmeAndNative = 18,
+    ReachabilityAndSecurityPack = 19
 }
 
 /// <summary>
@@ -47,7 +50,7 @@ public sealed class HelpDialog : Form
     {
         _allTopics = BuildTopics(settings.Normalized());
 
-        Text = $"MICRON IIS SSL Manager — Help & Documentation (V{AppInfo.Version})";
+        Text = $"MICRO-ISS-Manager — Help & Documentation (V{AppInfo.Version})";
         GridHelper.ApplyAppIcon(this);
         Width = 1080;
         Height = 720;
@@ -287,10 +290,10 @@ public sealed class HelpDialog : Form
         new(
             HelpTopicKey.Overview,
             "1. Overview & Quick Start",
-            $"Architecture, design goals, and daily workflow for MICRON IIS SSL Manager V{AppInfo.Version}.",
+            $"Architecture, design goals, and daily workflow for MICRO-ISS-Manager V{AppInfo.Version}.",
             [
                 new("Purpose",
-                    "MICRON IIS SSL Manager is a standalone Windows administration tool for local IIS 10 HTTPS infrastructure. Unlike the basic IIS Manager bindings screen, it correlates three layers side by side:\n" +
+                    "MICRO-ISS-Manager is a standalone Windows administration tool for local IIS 10 HTTPS infrastructure. Unlike the basic IIS Manager bindings screen, it correlates three layers side by side:\n" +
                     "• IIS configuration (applicationHost.config via Microsoft.Web.Administration)\n" +
                     "• HTTP.sys kernel SSL registration (netsh http show sslcert and SslCcsBindingInfo registry hints)\n" +
                     "• Real-world TLS delivery (live SNI loopback/local IP TLS probe) and Central Certificate Store (CCS) store files."),
@@ -340,6 +343,9 @@ public sealed class HelpDialog : Form
                     "• SSL flags / SSL mode: Exact raw integer SslFlags bitmask alongside human interpretation (Legacy IP:Port, SNI, CCS, or CCS + SNI).\n" +
                     "• Thumbprint / Store / Subject / Expires / Cert status: Resolved certificate metadata from LocalMachine.\n" +
                     "• TLS verify: Last live handshake result, served protocol (e.g. Tls13), issuer, and probe timestamp. Marked '[stale]' if IIS thumbprint changed after the probe."),
+                new("Adding & Removing One Binding",
+                    "Use 'Add binding…' to add one HTTP or HTTPS binding: choose the website, the protocol, the IP address, the port, and an optional host name. 'Remove binding…' removes the binding of the selected row.\n" +
+                    "Both actions copy applicationHost.config to the backup folder and read the copy back first. IIS is read again after the change to confirm the binding is present or gone. Every attempt is written to the change journal. A new HTTPS binding has no certificate until you assign one."),
                 new("Smart Certificate Assignment",
                     "Select any non-CCS binding and click 'Assign Certificate' (top bar) to open SmartCertificatePicker:\n" +
                     "• Automatically ranks certificates by compatibility (valid dates, accessible private key, and matching SAN/CN for the binding's host name).\n" +
@@ -409,9 +415,9 @@ public sealed class HelpDialog : Form
             "Managing IIS CCS configuration, store reachability, bindings resolution, and store files.",
             [
                 new("Configuration & State Confirmation",
-                    "Confirmed using PowerShell Get-IISCentralCertProvider (with registry hints shown clearly as unverified if PowerShell fails). Use the bottom bar to:\n" +
+                    "Confirmed natively without PowerShell using IIS feature registration and the 64-bit HKLM\\SOFTWARE\\Microsoft\\IIS\\CentralCertProvider registry configuration (passwords protected with machine-scope DPAPI). Use the bottom bar to:\n" +
                     "• Re-read CCS state\n" +
-                    "• Configure / enable CCS…: Set UNC/local store folder, test folder reachability & PFX count inline, set share identity/password and global private-key password, or use 'Clear CCS settings…' (runs Clear-IISCentralCertProvider -Force).\n" +
+                    "• Configure / enable CCS…: Set UNC/local store folder, test folder reachability & PFX count inline, set share identity/password and global private-key password, or use 'Clear settings…' (turns off the shared certificate folder and clears stored settings).\n" +
                     "• Disable CCS: Disables the provider while keeping a snapshot in Backups & Rollback.\n" +
                     "Every enable, reconfigure, disable, or clear operation saves a restoreable CCS configuration snapshot beforehand."),
                 new("CCS Bindings vs. Store Files",
@@ -451,11 +457,12 @@ public sealed class HelpDialog : Form
             "8. Backups & Rollback Tab",
             "Per-binding JSON rollbacks, CCS configuration snapshot restore, CCS store-file undo, and pruning.",
             [
-                new("1. Binding Assignment Backups",
-                    "Every certificate assignment or LocalMachine renewal creates:\n" +
-                    "• A timestamped v2 JSON record describing ONLY that one binding (site name, BindingInformation, full SslFlags, previous thumbprint/store, and HTTP.sys mapping).\n" +
+                new("1. Binding Backups",
+                    "Every certificate assignment, LocalMachine renewal, added binding, or removed binding creates:\n" +
+                    "• A timestamped v2 JSON record describing ONLY that one binding (site name, BindingInformation, full SslFlags, previous thumbprint/store, HTTP.sys mapping, and the recorded change).\n" +
                     "• A reference copy of applicationHost.config.\n" +
-                    "Click 'Restore selected binding' to restore just that binding's certificate and HTTP.sys mapping without overwriting unrelated IIS changes made afterwards."),
+                    "Click 'Restore selected binding' to undo just that change without overwriting unrelated IIS changes made afterwards. For a certificate assignment it puts the previous certificate and HTTP.sys mapping back. For an added binding it removes the binding again, unless the binding gained SSL flags or a certificate since then. For a removed binding it adds the binding back, attaches the recorded certificate when that certificate is still in the store, and puts the recorded HTTP.sys mapping back.\n" +
+                    "A record with no previous certificate and no mapping says 'Nothing to restore'. It is kept for the audit trail only, and the restore button reports that instead of running."),
                 new("2. CCS Configuration Snapshots",
                     "Lists snapshots recorded before every CCS enable, reconfigure, disable, or clear action. Click 'Restore CCS settings…' to re-apply a previous Enabled state, StorePath, and ShareIdentity (note: passwords are never stored in snapshots, so enter passwords if required)."),
                 new("3. CCS Store File Backups",
@@ -487,7 +494,7 @@ public sealed class HelpDialog : Form
                     "• Expired, missing-store, or missing-private-key certificates on active bindings\n" +
                     "• Shared non-SNI IP:Port endpoint conflicts and duplicate host:port bindings\n" +
                     "• IIS vs. HTTP.sys mismatches or missing kernel mappings and CCS resolution/naming errors.\n" +
-                    "Double-click any finding (or click 'Quick fix selected…') to jump to the row and launch its remediation workflow directly."),
+                    "Double-click any problem (or click 'Fix this problem…') to jump to the row and start the fix directly."),
                 new("Accepted Risks (Suppressions)",
                     "Select a finding and click 'Accept risk…'. Enter a reason of at least 5 characters and a review date after today. The finding then leaves the Overview queue and the counts, but stays in Findings under 'Show accepted risks', where its reason and review date are shown. The change journal records 'Finding accepted risk' with the reason, the target and the review date.\n" +
                     "• Suppressions are keyed by category and target, so they survive Refresh IIS and a restart.\n" +
@@ -532,7 +539,7 @@ public sealed class HelpDialog : Form
                     "HTTP.sys or the IIS worker/listener may cache an SSL session or handle. Right-click the binding row -> 'Restart IIS Site…' (or accept the automatic restart prompt during renewal) and run 'Verify Selected' again."),
                 new("CCS bindings show Disabled / Unconfirmed / File Not Found",
                     "• IIS Central Certificate Store feature must be installed in Windows Features (Web-CertProvider).\n" +
-                    "• Enable/configure CCS via the Central Certificate Store tab (confirmed by Get-IISCentralCertProvider).\n" +
+                    "• Enable/configure CCS via the Central Certificate Store tab.\n" +
                     "• Verify store files follow <host>.pfx (or _.domain.tld.pfx for wildcards), contain an accessible private key, and use the CCS global private-key password if configured."),
                 new("Certificate chain reports errors in isolated environments",
                     "Offline chain checks rely on the server's LocalMachine Intermediate & Trusted Root CA stores. Online CRL/OCSP revocation is intentionally not evaluated during discovery or TLS probing — perform an online trust verification separately when required.")
@@ -565,27 +572,34 @@ public sealed class HelpDialog : Form
         new(
             HelpTopicKey.FarmAndCli,
             "13. Web Farm (Multi-Server) & CLI Audit Mode",
-            "Multi-server WinRM web-farm consistency checks and headless Task Scheduler automation (--audit).",
+            "Multi-server pure C# web-farm checks, drift remediation, and headless Task Scheduler automation (--audit / --renew-acme).",
             [
                 new("Web Farm (Multi-Server) Tab",
                     "Compare HTTPS bindings, certificate thumbprints, expiry, and CCS status across multiple IIS nodes from one view:\n" +
-                    "• Enter comma-separated hostnames (for example: localhost, web02, web03.corp.local) and click 'Audit Farm' (or 'Save servers' to persist in Settings).\n" +
-                    "• The local host is read directly; remote hosts are queried concurrently via PowerShell Invoke-Command (WinRM).\n" +
-                    "• The 'Farm consistency' column highlights nodes in Red ('DRIFT') whenever servers serve different thumbprints or SSL modes for the same host:port, and Amber when a binding exists on only some servers.\n" +
-                    "• Click 'Export Farm CSV…' to export the cross-server inventory table."),
+                    "• Enter comma-separated hostnames (for example: localhost, web02, web03.corp.local) and click 'Check servers now' (or 'Save server list').\n" +
+                    "• The local host is read directly via IIS APIs; remote hosts are queried concurrently in pure C# using Admin$ configuration + Remote Registry + CryptoAPI (zero PowerShell or external shell processes).\n" +
+                    "• The consistency column highlights nodes in Red ('DRIFT') whenever servers serve different thumbprints or SSL modes for the same host:port, and Amber when a binding exists on only some servers.\n" +
+                    "• Click 'Fix drift across servers…' to align CCS certificate files across UNC paths, re-bind local IIS websites, or update remote IIS bindings where the certificate already exists in LocalMachine\\My.\n" +
+                    "• Click 'Save list to a file…' to export the cross-server CSV inventory."),
+                new("Simple View vs. IT Pro View & 3-Step Wizard",
+                    "MICRO-ISS-Manager starts in Simple View by default so anyone can check website safety without technical clutter:\n" +
+                    "• Top Front Hero Card ('IIS Security Patches'): Highlights missing Windows/IIS CVEs and CVSS scores, with one-click 'Install / Force Patches…' (via Windows Update Agent COM, Force All Pending Security Updates, offline .msu, or offline MSRC JSON feed import/export) and CSV export.\n" +
+                    "• Visual Website Cards, 'Turn On HTTPS…' on HTTP-only sites, and Home quick actions for ACME, Reachability, and Recommended Server Security Pack.\n" +
+                    "• 'IT Pro View' toggle (top bar): Unlocks the full MenuStrip, Certificates tab, Advanced tools (HTTP.sys, Shared Folder/CCS, HTTP Coverage, Web Farm), CIS IIS 10 Checklist scorecard, Automatic Daily Audits scheduler, and Diagnostics Bundle (.zip) export."),
                 new("Headless CLI Audit Mode (Task Scheduler / CI)",
-                    "Run MICRON-IIS-SSL-Manager.exe headlessly without launching the desktop UI:\n" +
-                    "  MICRON-IIS-SSL-Manager.exe --audit [--tls] [--tls-audit] [--export report.json] [--window 30] [--fail-on-warn]\n\n" +
+                    "Run MICRO-ISS-Manager.exe headlessly without launching the desktop UI (or configure automatically from View → Automatic Daily Audits…):\n" +
+                    "  MICRO-ISS-Manager.exe --audit [--renew-acme] [--tls] [--tls-audit] [--export report.zip] [--window 30] [--fail-on-warn]\n\n" +
                     "Flags:\n" +
-                    "  --audit         Runs IIS/HTTP.sys/CCS/Renewal discovery & prints Findings summary\n" +
+                    "  --audit         Runs IIS/HTTP.sys/CCS/Renewal/Patch discovery & prints Findings summary\n" +
+                    "  --renew-acme    Auto-renews managed Let's Encrypt certificates within the renewal window\n" +
                     "  --tls           Also probes live TLS (SNI) on every discovered binding\n" +
                     "  --tls-audit     Audits TLS 1.0/1.1/1.2/1.3 & weak cipher compliance per binding\n" +
-                    "  --export <path> Saves a full .json, .csv, or .html audit report\n" +
+                    "  --export <path> Saves a full .json, .csv, .html, or complete diagnostics .zip bundle\n" +
                     "  --window <days> Overrides the Settings renewal warning window\n" +
                     "  --fail-on-warn  Causes Warnings or due renewals to return exit code 2\n\n" +
                     "Automation Exit Codes:\n" +
                     "  0 = Healthy (no Critical findings; or Warnings ignored without --fail-on-warn)\n" +
-                    "  2 = Critical findings / host mismatches / TLS compliance issues detected\n" +
+                    "  2 = Critical findings / host mismatches / TLS compliance / unpatched CVE issues detected\n" +
                     "  3 = Discovery/runtime error (for example missing Administrator permissions)")
             ]),
 
@@ -678,6 +692,27 @@ public sealed class HelpDialog : Form
             ]),
 
         new(
+            HelpTopicKey.CisChecklist,
+            "18. CIS IIS 10 Hardening Checklist",
+            "A checklist of the automated CIS IIS 10 controls that live in applicationHost.config, with a checkbox per control, a configuration backup and a read-back.",
+            [
+                new("What the Checklist Shows",
+                    "Open it from View → CIS IIS 10 Checklist…. Every row names the CIS number, the level (L1 or L2), the control, the current value on this server, the target value and the state. A row is Compliant when the current value already matches the target; otherwise it is Not compliant. Rows are grouped by what MICRON can do:\n" +
+                    "• IIS configuration rows can be changed here; check the box and choose 'Apply selected changes…'\n" +
+                    "• HSTS and TLS protocol/cipher rows are handled by other workflows and say where to open them.\n" +
+                    "• Manual rows need a person, for example host headers, WebDAV, clear-text credentials and the log folder."),
+                new("What Apply Changes",
+                    "MICRON writes these machine-wide IIS settings from one commit: directory browsing off (1.3), remote detailed errors hidden (3.4), X-Powered-By removed (3.11), Server header removed (3.12), maximum URL (4.2) and query string (4.3) lengths, non-ASCII URLs rejected (4.4), double-encoded requests rejected (4.5), TRACE denied (4.6), unlisted file extensions rejected (4.7), and unlisted ISAPI (4.9) and CGI (4.10) extensions denied.\n" +
+                    "4.7 can block downloads and unknown handlers. Test the site after the change. The other controls rarely change application behaviour."),
+                new("Backup, Read-Back and Journal",
+                    "Before any write, MICRON copies applicationHost.config to the backup folder and reads the copy back. If the copy does not match, nothing is changed. After the commit, every selected control is read from IIS again; the result names any control that still does not match. The change journal records the CIS numbers, the result and the backup path."),
+                new("Health Finding",
+                    "Overview and Findings show one warning when an automated IIS control does not match, for example 'CIS IIS 10 baseline - IIS configuration (machine-wide)'. The row names up to five controls that do not match. Double-click it, or choose Open CIS checklist, to open the checklist and read the current values. A control that IIS could not read is not reported as a finding; the checklist shows it as 'Could not read'. You can accept the risk like any other finding."),
+                new("Limits",
+                    "This is not a full CIS benchmark. It covers the IIS configuration controls that can be read and written safely from applicationHost.config, plus pointers to the existing TLS Hardening and HSTS workflows. It does not change file permissions, application pools, database users, FTP, logging folders or .NET Framework versions, and it does not score the server. A group policy that locks a section stops its change; the error names the section. Test on one server before you apply the checklist to a farm.")
+            ]),
+
+        new(
             HelpTopicKey.Baseline,
             "17. Baseline & Drift",
             "Save the server state as a baseline, then list what changed in bindings, TLS flags, HTTP.sys mappings and CCS settings.",
@@ -697,6 +732,38 @@ public sealed class HelpDialog : Form
                     "• Export drift CSV… writes the rows for a ticket or an audit."),
                 new("Limits",
                     "The baseline is one file per computer. It does not watch for changes in the background, and it does not roll anything back. It reads discovery data only, so a failed IIS read shows as a change and must be checked before you act on it. Certificate renewal changes the thumbprint, which is normal drift; confirm the new certificate before you treat it as a fault.")
+            ]),
+
+        new(
+            HelpTopicKey.AcmeAndNative,
+            "19. Free Public Certificates (ACME) & Native Engine",
+            "Built-in pure C# Let's Encrypt issuance, automatic Task Scheduler renewal, native httpapi.dll bindings, and Demo Mode.",
+            [
+                new("Built-in Let's Encrypt (ACME v2) Wizard",
+                    "Open from Home ('4. Get a Free Let's Encrypt Cert'), Step 1 of the 3-Step Certificate Wizard, or View → Get Free Let's Encrypt / ACME Certificate…:\n" +
+                    "• Generates a DPAPI-protected ES256 ACME account key under %LocalAppData%\\MicronIISSSLManager.\n" +
+                    "• Automatically writes the HTTP-01 challenge file into <site-root>\\.well-known\\acme-challenge\\<token> and cleans it up in a finally block.\n" +
+                    "• Test safely first using Let's Encrypt Staging (no public rate limits), then switch to Production for browser-trusted certificates.\n" +
+                    "• Installs the signed certificate + intermediate chain into LocalMachine\\My and optionally attaches it to the selected IIS binding with a backup and live TLS check."),
+                new("Automatic ACME Renewal (--renew-acme)",
+                    "Each issued certificate profile is saved to %ProgramData%\\MICRON\\IIS-SSL-Manager\\acme-managed.json. Enable 'Auto-renew expiring Let's Encrypt certificates (--renew-acme)' inside View → Automatic Daily Audits… (or pass --renew-acme on the CLI) to automatically renew certificates inside your renewal window."),
+                new("Native httpapi.dll & Demo / Practice Mode",
+                    "• HTTP.sys reads, writes, and deletes try the native Windows HTTP Server API (httpapi.dll) directly before falling back to netsh.exe.\n" +
+                    "• Toggle View → Toggle Demo / Practice Mode (or 'Try Demo Mode' when IIS is absent) to practice inspecting Safe, Expiring, Expired, and No-HTTPS sample websites with zero server changes.")
+            ]),
+
+        new(
+            HelpTopicKey.ReachabilityAndSecurityPack,
+            "20. External Reachability & Security Pack",
+            "Diagnosing public DNS/firewall/TLS reachability and applying unified TLS + CIS IIS hardening in one step.",
+            [
+                new("External Reachability Check",
+                    "Open from Home ('5. Check Internet & Firewall') or View → Check External Reachability (DNS / Firewall)…:\n" +
+                    "• Compares resolved DNS IPv4/IPv6 addresses with this machine's active network adapters to detect NAT or stale DNS.\n" +
+                    "• Inspects Windows Firewall inbound rules natively via HNetCfg.FwPolicy2 COM.\n" +
+                    "• Connects to the resolved public/external IP on port 443 and compares the served TLS certificate against IIS."),
+                new("Recommended Server Security Pack",
+                    "Open from Home ('6. Protect This Server') or View → Recommended Server Security Pack… to preview and apply Modern SCHANNEL TLS hardening together with low-risk CIS IIS 10 controls (leaving strict extension blocking 4.7 optional) after automatic backups.")
             ])
     ];
 }

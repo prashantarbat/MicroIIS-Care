@@ -106,6 +106,7 @@ public sealed class SmartCertificatePicker : Form
         detailsBtn.Click += (_, _) => ShowSelectedDetails();
 
         var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel, detailsBtn, importBtn);
+        GridHelper.StylePrimaryButton(ok, minWidth: 96);
 
         Controls.Add(_grid);
         Controls.Add(filterBar);

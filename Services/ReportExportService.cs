@@ -100,7 +100,7 @@ public static class ReportExportService
         sb.AppendLine("@media print{body{margin:8px;background:#fff}.toolbar{display:none}tr.hidden{display:table-row}}");
         sb.AppendLine("</style></head><body>");
 
-        sb.AppendLine("<h1>MICRON IIS SSL Manager — Diagnostic &amp; Compliance Report</h1>");
+        sb.AppendLine("<h1>MICRO-ISS-Manager — Diagnostic &amp; Compliance Report</h1>");
         sb.AppendLine($"<div class=\"meta\">Server: <b>{Enc(data.MachineName)}</b> &nbsp;|&nbsp; Generated: <b>{data.GeneratedLocal:yyyy-MM-dd HH:mm:ss}</b> &nbsp;|&nbsp; CCS: <b>{Enc(data.Ccs.Availability.ToString())}</b></div>");
 
         var dueCount = data.Renewals.Count(r => r.Due == "Yes");
@@ -201,7 +201,59 @@ public static class ReportExportService
         File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
     }
 
-    private static string Csv(string value)
+    public static string BuildTableCsv(IEnumerable<string> headers, IEnumerable<IReadOnlyList<string>> rows)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",", headers.Select(h => Csv(h ?? ""))));
+        foreach (var row in rows)
+            sb.AppendLine(string.Join(",", row.Select(v => Csv(v ?? ""))));
+        return sb.ToString();
+    }
+
+    public static string BuildIisPatchesCsv(IisPatchCheckResult result)
+    {
+        string[] headers = ["CVE", "CVSS", "CVSS_Score", "CVSS_Vector", "Severity", "Problem", "WhatItDoes", "Exploited", "YourServer", "WhatToDo", "Detail", "Windows", "CheckedSource"];
+        var rows = result.Items.Select(item => (IReadOnlyList<string>)
+        [
+            item.Cve,
+            item.CvssDisplay,
+            item.CvssScore,
+            item.CvssVector,
+            item.Severity,
+            item.Title,
+            item.WhatItDoes,
+            item.Exploited,
+            item.StatusText,
+            item.FixText,
+            item.Detail,
+            result.WindowsText,
+            result.SourceText
+        ]);
+        return BuildTableCsv(headers, rows);
+    }
+
+    public static void ExportIisPatchesCsv(string path, IisPatchCheckResult result) =>
+        File.WriteAllText(path, BuildIisPatchesCsv(result), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+    public static string BuildCisChecklistCsv(IReadOnlyList<CisBenchmarkItem> items) =>
+        BuildTableCsv(
+            ["Id", "Level", "Control", "Current", "Target", "Status", "CanApply", "Guidance"],
+            items.Select(item => (IReadOnlyList<string>)
+            [
+                item.Id,
+                item.Level,
+                item.Control,
+                item.Current,
+                item.Target,
+                item.Status,
+                item.CanApply ? "Yes" : "No",
+                item.Guidance
+            ]));
+
+    public static void ExportCisChecklistCsv(string path, IReadOnlyList<CisBenchmarkItem> items) =>
+        File.WriteAllText(path, BuildCisChecklistCsv(items), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+    internal static string Csv(string value)
     {
         if (value.Contains('"') || value.Contains(',') || value.Contains('\n') || value.Contains('\r'))
             return "\"" + value.Replace("\"", "\"\"") + "\"";

@@ -27,16 +27,42 @@ public sealed class MainFormSmokeTests
             {
                 Application.EnableVisualStyles();
                 using var form = new MainForm();
+                Assert.Equal("0.1.0", MicronIISSSLManager.Services.AppInfo.Version);
+                Assert.StartsWith("MICRO-ISS-Manager — V0.1.0", form.Text, StringComparison.Ordinal);
                 var flags = BindingFlags.NonPublic | BindingFlags.Instance;
                 form.GetType().GetField("_iisPreflightWarningShown", flags)?.SetValue(form, true);
                 _ = form.Handle;
 
                 var tabs = (TabControl)form.GetType().GetField("_tabs", flags)!.GetValue(form)!;
+                var navButtons = (Dictionary<TabPage, Button>)form.GetType().GetField("_navButtons", flags)!.GetValue(form)!;
+                var tabFilters = (Dictionary<TabPage, TextBox>)form.GetType().GetField("_tabFilters", flags)!.GetValue(form)!;
+
                 foreach (TabPage page in tabs.TabPages)
                 {
                     tabText.Add(page.Text);
                     tabControlCounts.Add(page.Controls.Count);
+                    Assert.True(navButtons.ContainsKey(page), $"Sidebar nav button missing for tab '{page.Text}'.");
                 }
+
+                Assert.Equal(7, tabFilters.Count);
+                var onClick = typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                foreach (var page in tabs.TabPages.Cast<TabPage>())
+                {
+                    onClick.Invoke(navButtons[page], [EventArgs.Empty]);
+                    Assert.Equal(page, tabs.SelectedTab);
+                    Assert.Equal(Color.FromArgb(219, 234, 254), navButtons[page].BackColor);
+                }
+
+                form.PerformLayout();
+                var helpButton = form.Controls.Find("SidebarHelpButton", searchAllChildren: true).Single();
+                var setupButton = form.Controls.Find("SidebarSetupButton", searchAllChildren: true).Single();
+                var cisButton = form.Controls.Find("TopCisChecklistButton", searchAllChildren: true).Single();
+                Assert.Equal("CIS IIS Checklist…", cisButton.Text);
+                Assert.True(helpButton.Width > 50 && helpButton.Height >= 30);
+                Assert.True(setupButton.Width > 50 && setupButton.Height >= 30);
+                Assert.Equal(setupButton.Top, helpButton.Top);
+                Assert.True(helpButton.Left >= setupButton.Right, "Help button should sit beside Setup Check without wrapping.");
+                Assert.True(helpButton.Bottom <= helpButton.Parent!.ClientSize.Height, "Help button must not be clipped vertically.");
 
                 var findings = new List<HealthFinding>
                 {
@@ -47,6 +73,94 @@ public sealed class MainFormSmokeTests
                 _ = dialog.Handle;
                 var grid = dialog.Controls.OfType<DataGridView>().First();
                 findingRows = grid.Rows.Count;
+
+                using var assistant = new GuidedSslAssistantDialog(
+                    [new BindingRecord { SiteName = "Shop", BindingInformation = "*:443:shop.example", HostName = "shop.example", Port = 443, CertificateStatus = "Expired", CertificateExpiry = "2025-01-01" }],
+                    iisAvailable: true);
+                _ = assistant.Handle;
+                var assistantGrid = assistant.Controls.OfType<DataGridView>().First();
+                Assert.Equal(1, assistantGrid.Rows.Count);
+
+                using var cisDialog = new CisBenchmarkDialog(isAdministrator: false, backupFolder: Path.GetTempPath(), (_, _, _, _, _) => { });
+                _ = cisDialog.Handle;
+                Assert.True(cisDialog.Controls.OfType<DataGridView>().Any());
+
+                var patchSvc = new MicronIISSSLManager.Services.IisPatchService();
+                using var patchDialog = new IisPatchCheckDialog(patchSvc, new IisPatchCheckResult { WindowsText = "Windows Test", Headline = "OK" });
+                _ = patchDialog.Handle;
+                Assert.True(patchDialog.Controls.OfType<DataGridView>().Any());
+
+                using var schedDialog = new ScheduledAuditDialog(isAdministrator: false);
+                _ = schedDialog.Handle;
+
+                using var addBind = new AddBindingDialog(["Default Web Site"], "Default Web Site");
+                _ = addBind.Handle;
+                Assert.True(addBind.LaunchCertificateWizard);
+
+                using var certDetails = new CertificateDetailsDialog(new MicronIISSSLManager.Services.CertificateDetails(
+                    "LocalMachine\\My", "CN=shop.example", "CN=Test CA", "AABB", "01",
+                    "2026-01-01", "2027-01-01", "SHA256", "RSA 2048", "Yes", "KeyEncipherment",
+                    "ServerAuth", ["shop.example"], ["CN=shop.example"], "OK", Array.Empty<string>()));
+                _ = certDetails.Handle;
+
+                using var selfSigned = new SelfSignedCertDialog("app.internal.local");
+                _ = selfSigned.Handle;
+                Assert.Equal("app.internal.local", selfSigned.BuildOptions().CommonName);
+
+                using var easyWizard = new EasyCertificateWizardDialog(
+                    new MicronIISSSLManager.Services.IisService(),
+                    new MicronIISSSLManager.Services.TlsProbeService(),
+                    new MicronIISSSLManager.Services.BackupService(),
+                    [new BindingRecord { SiteName = "Shop", BindingInformation = "*:443:shop.example", HostName = "shop.example", Port = 443 }],
+                    isAdministrator: false);
+                _ = easyWizard.Handle;
+                Assert.False(easyWizard.AnyChangeApplied);
+
+                using var safetyPack = new ServerSafetyPresetDialog(
+                    isAdministrator: false,
+                    backupFolder: Path.GetTempPath(),
+                    (_, _, _, _, _) => { });
+                _ = safetyPack.Handle;
+
+                using var reachDlg = new ExternalReachabilityDialog(
+                    [new BindingRecord { SiteName = "Shop", BindingInformation = "*:443:shop.example", HostName = "shop.example", Port = 443 }]);
+                _ = reachDlg.Handle;
+
+                using var acmeDlg = new AcmeCertificateDialog(
+                    new MicronIISSSLManager.Services.IisService(),
+                    new MicronIISSSLManager.Services.TlsProbeService(),
+                    new MicronIISSSLManager.Services.BackupService(),
+                    [new BindingRecord { SiteName = "Shop", BindingInformation = "*:443:shop.example", HostName = "shop.example", Port = 443 }],
+                    [],
+                    isAdministrator: false);
+                _ = acmeDlg.Handle;
+
+                var demoModeField = form.GetType().GetField("_demoMode", flags)!;
+                var bindingRowsField = form.GetType().GetField("_bindingRows", flags)!;
+                var toggleDemo = form.GetType().GetMethod("ToggleDemoMode", flags)!;
+                Assert.False((bool)demoModeField.GetValue(form)!);
+                toggleDemo.Invoke(form, null);
+                Assert.True((bool)demoModeField.GetValue(form)!);
+                Assert.Equal(3, ((IReadOnlyList<BindingRecord>)bindingRowsField.GetValue(form)!).Count);
+                toggleDemo.Invoke(form, null);
+                Assert.False((bool)demoModeField.GetValue(form)!);
+
+                var easyModeField = form.GetType().GetField("_easyMode", flags)!;
+                var viewModeBtn = (Button)form.GetType().GetField("_viewModeBtn", flags)!.GetValue(form)!;
+                var easyWizardBtn = (Button)form.GetType().GetField("_easyWizardBtn", flags)!.GetValue(form)!;
+
+                Assert.True((bool)easyModeField.GetValue(form)!);
+                Assert.Equal("IT Pro View", viewModeBtn.Text);
+                Assert.Equal("Add certificate…", easyWizardBtn.Text);
+
+                var toggleViewMode = form.GetType().GetMethod("ToggleViewMode", flags)!;
+                toggleViewMode.Invoke(form, null);
+                Assert.False((bool)easyModeField.GetValue(form)!);
+                Assert.Equal("Simple View", viewModeBtn.Text);
+
+                toggleViewMode.Invoke(form, null);
+                Assert.True((bool)easyModeField.GetValue(form)!);
+                Assert.Equal("IT Pro View", viewModeBtn.Text);
 
                 form.Close();
             }

@@ -14,6 +14,7 @@ public sealed record AppSettings
     public bool HideDevHttpSysPorts { get; init; }
     public bool HttpSysIssuesOnly { get; init; }
     public bool UnusedExpiredCertsOnly { get; init; }
+    public bool EasyMode { get; init; } = true;
 
     public AppSettings Normalized() => this with
     {

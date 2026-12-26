@@ -11,9 +11,9 @@ namespace MicronIISSSLManager.Services;
 /// whether the store is enabled, which folder it uses, which PFX files are in it, and which file each
 /// CCS binding resolves to.
 ///
-/// Enablement is confirmed through <see cref="CcsCommandProbe"/>; the CCS registry key is read only
-/// as a hint because its value names are not a documented contract. When IIS does not answer, the
-/// state is reported as unconfirmed instead of being asserted from the registry.
+/// Enablement is confirmed through <see cref="CcsCommandProbe"/> without launching PowerShell;
+/// when IIS CCS registration is incomplete or unreadable, the state is reported as unconfirmed
+/// instead of being asserted.
 ///
 /// Nothing here writes to IIS, the registry, or a certificate store. Store files are opened with an
 /// ephemeral key set so inspection cannot create a key container on the machine.
@@ -98,7 +98,7 @@ public sealed class CcsService
             var confirmedState = new CcsState
             {
                 Availability = enabled ? CcsAvailability.Enabled : CcsAvailability.Disabled,
-                Source = "Get-IISCentralCertProvider",
+                Source = "IIS CentralCertProvider registry",
                 StorePath = storePath,
                 IdentityName = identity,
                 HasSharePassword = hasSharePassword,
@@ -156,8 +156,8 @@ public sealed class CcsService
     private static CcsState FallbackState(RegistryHints hints, CcsProbeResult probe, List<string> warnings)
     {
         var why = probe.Ok
-            ? "Get-IISCentralCertProvider returned no usable Enabled value"
-            : $"Get-IISCentralCertProvider could not be queried: {probe.Error}";
+            ? "IIS CentralCertProvider returned no usable Enabled value"
+            : probe.Error;
 
         var readable = IsStoreReadable(hints.StorePath, warnings);
 
@@ -549,10 +549,10 @@ public sealed class CcsService
             return new RegistryHints(
                 true,
                 names,
-                ReadText(key, "CertificateStoreName", "StoreName", "PhysicalPath"),
+                ReadText(key, "CertStoreLocation", "CertificateStoreName", "StoreName", "PhysicalPath"),
                 ReadText(key, "UserName", "Username", "Identity"),
-                HasName(names, "Password"),
-                HasName(names, "PrivateKeyPassword"),
+                CcsNativeStore.HasConfiguredSecret(key, "Password"),
+                CcsNativeStore.HasConfiguredSecret(key, "PrivateKeyPassword"),
                 enabledValue switch
                 {
                     int number => number != 0,
@@ -645,7 +645,4 @@ public sealed class CcsService
 
         return "";
     }
-
-    private static bool HasName(IReadOnlyList<string> names, string name) =>
-        names.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
 }

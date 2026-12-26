@@ -6,37 +6,43 @@ public sealed record CcsProbeResult(
     IReadOnlyDictionary<string, string> Values);
 
 /// <summary>
-/// Asks IIS itself for the central certificate store state with <c>Get-IISCentralCertProvider</c>.
+/// Reads the IIS Central Certificate Store (CCS) state directly from IIS feature registration and the
+/// 64-bit <c>HKLM\SOFTWARE\Microsoft\IIS\CentralCertProvider</c> registry key without launching
+/// <c>powershell.exe</c>.
 ///
-/// The CCS registry key is only a hint: its value names are not a documented contract, so a missing
-/// key proves nothing and a present key does not prove the feature is enabled. This probe is what
-/// turns a guess into a confirmed state, and its failure produces an explicitly unconfirmed state.
-///
-/// Read-only: the cmdlet only reads configuration, and it runs in Windows PowerShell through
-/// <see cref="IisPowerShell"/>, which returns the provider's properties as name/value pairs.
+/// Read-only: masks any password-shaped entries so secrets never enter the state model.
 /// </summary>
 public static class CcsCommandProbe
 {
     private static readonly IReadOnlyDictionary<string, string> Empty =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    public static CcsProbeResult Query()
+    public static CcsProbeResult Query() => FromSnapshot(new CcsNativeStore().ReadSnapshot());
+
+    internal static CcsProbeResult FromSnapshot(CcsNativeSnapshot snapshot)
     {
-        var result = IisPowerShell.Invoke("Get-IISCentralCertProvider", null, null, TimeSpan.FromSeconds(15));
-        if (!result.Ok)
-            return new CcsProbeResult(false, result.Error, Empty);
+        if (!snapshot.IisConfigured)
+            return new CcsProbeResult(false, "IIS configuration directory was not found.", Empty);
 
-        if (result.Values.Count == 0)
-            return new CcsProbeResult(false, "Get-IISCentralCertProvider returned nothing", Empty);
+        if (!snapshot.FeatureInstalled)
+            return new CcsProbeResult(false, "IIS Central Certificate Store (Web-CertProvider) is not installed on this server.", Empty);
 
-        // The real property names are whatever the cmdlet exposes, so they are read from the answer
-        // rather than assumed. The child masks SecureString properties; FromProperties masks by name
-        // as well, so nothing password-shaped reaches the state model.
-        return FromProperties(result.Values);
+        if (!snapshot.KeyExists)
+        {
+            return FromProperties(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Enabled"] = bool.FalseString
+            });
+        }
+
+        if (!snapshot.Values.ContainsKey("Enabled"))
+            return new CcsProbeResult(false, $@"HKLM\{CcsNativeStore.CcsRegistryPath} is missing the Enabled value.", Empty);
+
+        return FromProperties(snapshot.Values);
     }
 
     /// <summary>
-    /// Maps the cmdlet's properties. Anything whose name looks like a password is replaced by a
+    /// Maps provider properties. Anything whose name looks like a password is replaced by a
     /// marker, so no secret from the provider ever enters the state model.
     /// </summary>
     public static CcsProbeResult FromProperties(IEnumerable<KeyValuePair<string, string>> properties)

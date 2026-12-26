@@ -3,31 +3,33 @@ using MicronIISSSLManager.Services;
 namespace MicronIISSSLManager.UI;
 
 /// <summary>
-/// Lets the operator configure renewal and backup preferences, the external ACME client path,
-/// and the renewal handoff folder.
+/// Lets the user set renewal reminders, file folders, backup copies, the optional renewal tool,
+/// and the optional list of other servers. Every setting is still saved in the same place.
 /// </summary>
 public sealed class SettingsDialog : Form
 {
-    private readonly NumericUpDown _windowDays = new() { Minimum = 1, Maximum = 365, Width = 100 };
+    private readonly NumericUpDown _windowDays = new() { Minimum = 1, Maximum = 365, Width = 110 };
     private readonly TextBox _handoff = new() { Width = 380 };
     private readonly TextBox _backup = new() { Width = 380 };
-    private readonly NumericUpDown _retentionDays = new() { Minimum = 0, Maximum = 3650, Width = 100 };
-    private readonly NumericUpDown _keepMin = new() { Minimum = 1, Maximum = 100, Width = 100 };
+    private readonly NumericUpDown _retentionDays = new() { Minimum = 0, Maximum = 3650, Width = 110 };
+    private readonly NumericUpDown _keepMin = new() { Minimum = 1, Maximum = 100, Width = 110 };
     private readonly TextBox _acmeClientPath = new() { Width = 460 };
-    private readonly TextBox _remoteServers = new() { Width = 460, PlaceholderText = "e.g. web01, web02.corp.local (comma-separated for Web Farm audit)" };
+    private readonly TextBox _remoteServers = new() { Width = 460, PlaceholderText = "For example: web01, web02.corp.local (leave blank if you only use this computer)" };
 
     public AppSettings ResultSettings { get; private set; }
 
     public SettingsDialog(AppSettings current)
     {
         ResultSettings = current;
-        Text = "Application Settings";
+        Text = "Settings";
         GridHelper.ApplyAppIcon(this);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = FormBorderStyle.Sizable;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(780, 470);
+        ClientSize = new Size(860, 650);
+        MinimumSize = new Size(760, 560);
+        BackColor = Color.White;
 
         var norm = current.Normalized();
         _windowDays.Value = norm.RenewalWindowDays;
@@ -41,43 +43,115 @@ public sealed class SettingsDialog : Form
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoScroll = true,
             ColumnCount = 2,
-            RowCount = 8,
-            Padding = new Padding(14)
+            RowCount = 23,
+            Padding = new Padding(16, 12, 16, 12),
+            BackColor = Color.White
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 280));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        void AddRow(int row, string label, Control control)
+        var sectionIndex = 0;
+
+        void AddIntro(string text)
         {
-            layout.Controls.Add(
-                new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 6, 6) },
-                0, row);
-            control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            layout.Controls.Add(control, 1, row);
+            var intro = new Label
+            {
+                Text = text,
+                AutoSize = true,
+                MaximumSize = new Size(800, 0),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            layout.Controls.Add(intro, 0, 0);
+            layout.SetColumnSpan(intro, 2);
         }
 
-        AddRow(0, "Renewal window (days)", _windowDays);
-        AddRow(1, "Renewal handoff folder", MakeFolderPicker(_handoff, "Select renewal handoff folder"));
-        AddRow(2, "Backup folder", MakeFolderPicker(_backup, "Select backup folder"));
-        AddRow(3, "Backup retention (days, 0=keep)", _retentionDays);
-        AddRow(4, "Min backups kept per target", _keepMin);
-        AddRow(5, "ACME client executable", MakeExecutablePicker(_acmeClientPath));
-        AddRow(6, "Web-farm servers", _remoteServers);
+        void AddSection(string title)
+        {
+            sectionIndex++;
+            var heading = new Label
+            {
+                Text = $"{sectionIndex}. {title}",
+                AutoSize = true,
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Margin = new Padding(0, 12, 0, 4)
+            };
+            var row = layout.Controls.Count == 0 ? 0 : GetNextRow(layout);
+            layout.Controls.Add(heading, 0, row);
+            layout.SetColumnSpan(heading, 2);
+        }
+
+        void AddRow(string label, Control control, string help)
+        {
+            var row = GetNextRow(layout);
+            layout.Controls.Add(
+                new Label
+                {
+                    Text = label,
+                    AutoSize = true,
+                    Anchor = AnchorStyles.Left,
+                    MaximumSize = new Size(270, 0),
+                    Margin = new Padding(0, 6, 8, 4)
+                },
+                0, row);
+            control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            control.Margin = new Padding(0, 4, 0, 4);
+            layout.Controls.Add(control, 1, row);
+
+            var helpLabel = new Label
+            {
+                Text = help,
+                AutoSize = true,
+                MaximumSize = new Size(530, 0),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            layout.Controls.Add(helpLabel, 1, row + 1);
+            layout.RowCount = Math.Max(layout.RowCount, row + 2);
+        }
+
+        AddIntro("These settings control when MICRON reminds you to renew certificates, where it saves files and backups, and which other servers it checks. Click Save settings when you are done.");
+
+        AddSection("When to remind you");
+        AddRow("Remind me this many days before a certificate ends", _windowDays,
+            "For example, enter 30 to start showing a reminder 30 days before the end date.");
+
+        AddSection("Where MICRON saves files");
+        AddRow("Folder for new certificate files", MakeFolderPicker(_handoff, "Choose the folder where new certificate files are saved"), 
+            "Your renewal tool saves new .pfx certificate files here. MICRON reads them from this folder.");
+        AddRow("Folder for backup copies", MakeFolderPicker(_backup, "Choose the folder where backup copies are saved"),
+            "Before MICRON changes IIS, it saves a backup copy here so you can undo the change.");
+
+        AddSection("How long to keep backup copies");
+        AddRow("Delete backups older than this many days", _retentionDays,
+            "Enter 0 to keep all backups, no matter how old they are.");
+        AddRow("Always keep at least this many backups", _keepMin,
+            "Old backups are removed first, but MICRON never keeps fewer than this number for each item.");
+
+        AddSection("Your certificate renewal tool (optional)");
+        AddRow("Program file for wacs.exe or Certify.exe", MakeExecutablePicker(_acmeClientPath),
+            "MICRON only opens this tool. Set up your account and choose how to save new .pfx files inside the tool. Save the new files to the folder in step 2.");
+        AddRow("Other servers to check (optional)", _remoteServers,
+            "Type server names separated by commas. Leave this blank if you only use this computer.");
 
         var note = new Label
         {
-            Text = $"Select the installed wacs.exe or Certify client. Configure ACME accounts, issuance, renewals, and PFX export inside that client; only its executable path is stored here. Export renewed PFX files to the handoff folder above.\nSettings file: {AppSettingsService.DefaultSettingsPath}",
+            Text = $"Your settings are saved in: {AppSettingsService.DefaultSettingsPath}",
             AutoSize = true,
-            MaximumSize = new Size(730, 0),
-            Margin = new Padding(0, 8, 0, 0)
+            MaximumSize = new Size(800, 0),
+            ForeColor = Color.FromArgb(100, 116, 139),
+            Margin = new Padding(0, 14, 0, 0)
         };
+        var noteRow = GetNextRow(layout);
+        layout.Controls.Add(note, 0, noteRow);
         layout.SetColumnSpan(note, 2);
-        layout.Controls.Add(note, 0, 7);
 
-        var ok = new Button { Text = "Save", DialogResult = DialogResult.OK };
+        var ok = new Button { Text = "Save settings", DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
-        var reset = new Button { Text = "Reset defaults" };
+        var reset = new Button { Text = "Reset to defaults" };
         reset.Click += (_, _) =>
         {
             var def = new AppSettings();
@@ -91,11 +165,23 @@ public sealed class SettingsDialog : Form
         };
 
         var buttons = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel, reset);
+        GridHelper.StylePrimaryButton(ok, minWidth: 120);
 
         Controls.Add(layout);
         Controls.Add(buttons);
         AcceptButton = ok;
         CancelButton = cancel;
+    }
+
+    private static int GetNextRow(TableLayoutPanel panel)
+    {
+        var lastRow = -1;
+        foreach (Control control in panel.Controls)
+        {
+            var row = panel.GetRow(control);
+            if (row > lastRow) lastRow = row;
+        }
+        return lastRow + 1;
     }
 
     private Panel MakeFolderPicker(TextBox box, string description)
@@ -112,8 +198,8 @@ public sealed class SettingsDialog : Form
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         box.Dock = DockStyle.Fill;
         box.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        var browse = new Button { Text = "Browse…", Anchor = AnchorStyles.Right };
-        GridHelper.StyleButton(browse, minWidth: 82);
+        var browse = new Button { Text = "Choose folder…", Anchor = AnchorStyles.Right };
+        GridHelper.StyleButton(browse, minWidth: 118);
         browse.Click += (_, _) =>
         {
             using var dlg = new FolderBrowserDialog { Description = description, InitialDirectory = box.Text };
@@ -139,14 +225,14 @@ public sealed class SettingsDialog : Form
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         box.Dock = DockStyle.Fill;
         box.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        var browse = new Button { Text = "Browse…", Anchor = AnchorStyles.Right };
-        GridHelper.StyleButton(browse, minWidth: 82);
+        var browse = new Button { Text = "Choose program…", Anchor = AnchorStyles.Right };
+        GridHelper.StyleButton(browse, minWidth: 132);
         browse.Click += (_, _) =>
         {
             using var dlg = new OpenFileDialog
             {
-                Filter = "win-acme or Certify client (wacs.exe;Certify.exe)|wacs.exe;Certify.exe|Executables (*.exe)|*.exe",
-                Title = "Select the installed ACME client",
+                Filter = "Renewal tool (wacs.exe or Certify.exe)|wacs.exe;Certify.exe|Program files (*.exe)|*.exe",
+                Title = "Choose your certificate renewal tool (wacs.exe or Certify.exe)",
                 CheckFileExists = true,
                 FileName = box.Text
             };

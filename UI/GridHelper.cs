@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Reflection;
+using System.Text;
+using MicronIISSSLManager.Services;
 
 namespace MicronIISSSLManager.UI;
 
@@ -112,9 +114,16 @@ public static class GridHelper
     private static readonly Color WarnBack = Color.FromArgb(255, 251, 235);
     private static readonly Color BadBack = Color.FromArgb(254, 242, 242);
     public static readonly Color BarBack = Color.FromArgb(245, 247, 250);
+    public static readonly Color SidebarBack = Color.FromArgb(248, 250, 252);
+    public static readonly Color PrimaryAccent = Color.FromArgb(29, 78, 216);
+    public static readonly Color PrimaryHover = Color.FromArgb(30, 64, 175);
+    public static readonly Color DangerAccent = Color.FromArgb(185, 28, 28);
+    public static readonly Color WarnAccent = Color.FromArgb(180, 83, 9);
+    public static readonly Color SuccessAccent = Color.FromArgb(21, 128, 61);
     private static readonly Color GridBorder = Color.FromArgb(226, 232, 240);
     private static readonly Color HeaderBack = Color.FromArgb(241, 245, 249);
     private static readonly Color HeaderFore = Color.FromArgb(15, 23, 42);
+    private static readonly Color MutedFore = Color.FromArgb(71, 85, 105);
     private static readonly Color SelectionBack = Color.FromArgb(219, 234, 254);
 
     public static void StyleButton(Button btn, int minWidth = 88)
@@ -124,7 +133,104 @@ public static class GridHelper
         btn.MinimumSize = new Size(minWidth, 32);
         btn.Padding = new Padding(10, 4, 10, 4);
         btn.Margin = new Padding(4, 2, 4, 2);
-        btn.UseVisualStyleBackColor = true;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+        btn.FlatAppearance.BorderSize = 1;
+        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+        btn.BackColor = Color.White;
+        btn.ForeColor = HeaderFore;
+        btn.Cursor = Cursors.Hand;
+    }
+
+    public static void StylePrimaryButton(Button btn, int minWidth = 104)
+    {
+        StyleButton(btn, minWidth);
+        btn.BackColor = PrimaryAccent;
+        btn.ForeColor = Color.White;
+        btn.Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        btn.FlatAppearance.BorderColor = PrimaryAccent;
+        btn.FlatAppearance.MouseOverBackColor = PrimaryHover;
+    }
+
+    public static void StyleDangerButton(Button btn, int minWidth = 96)
+    {
+        StyleButton(btn, minWidth);
+        btn.BackColor = Color.FromArgb(254, 242, 242);
+        btn.ForeColor = DangerAccent;
+        btn.FlatAppearance.BorderColor = Color.FromArgb(252, 165, 165);
+        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
+    }
+
+    public static Panel CreatePageHeader(string title, string subtitle, params Control[] rightControls)
+    {
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(10, 8, 10, 8),
+            BackColor = Color.White
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var textPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = Padding.Empty
+        };
+        textPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        textPanel.Controls.Add(new Label
+        {
+            Text = title,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
+            ForeColor = HeaderFore,
+            Margin = new Padding(0, 0, 0, 2)
+        }, 0, 0);
+        textPanel.Controls.Add(new Label
+        {
+            Text = subtitle,
+            AutoSize = true,
+            ForeColor = MutedFore,
+            Margin = Padding.Empty
+        }, 0, 1);
+
+        panel.Controls.Add(textPanel, 0, 0);
+
+        if (rightControls.Length > 0)
+        {
+            var actions = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Anchor = AnchorStyles.Right,
+                Margin = Padding.Empty
+            };
+            foreach (var c in rightControls)
+                actions.Controls.Add(c);
+            panel.Controls.Add(actions, 1, 0);
+        }
+
+        var wrapper = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White
+        };
+        var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = GridBorder };
+        wrapper.Controls.Add(panel);
+        wrapper.Controls.Add(divider);
+        return wrapper;
     }
 
     public static FlowLayoutPanel CreateActionFlowBar(
@@ -264,14 +370,33 @@ public static class GridHelper
     {
         grid.Dock = DockStyle.Fill;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells;
+        grid.AllowUserToResizeColumns = true;
+        grid.ShowCellToolTips = true;
         ConfigureAppearance(grid);
     }
 
     public static void Bind<T>(DataGridView grid, IEnumerable<T> items)
     {
-        grid.DataSource = new SortableBindingList<T>(items);
+        var list = items.ToList();
+        var useCappedAutoFit = grid.AutoSizeColumnsMode == DataGridViewAutoSizeColumnsMode.DisplayedCells ||
+                               Equals(grid.Tag, "AutoFitCapped");
+        if (useCappedAutoFit)
+            grid.Tag = "AutoFitCapped";
+
+        grid.DataSource = new SortableBindingList<T>(list);
         foreach (DataGridViewColumn col in grid.Columns)
             col.SortMode = DataGridViewColumnSortMode.Automatic;
+
+        if (useCappedAutoFit && grid.Columns.Count > 0)
+        {
+            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            grid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
+            foreach (DataGridViewColumn col in grid.Columns)
+            {
+                if (!col.Visible) continue;
+                col.Width = Math.Clamp(col.Width, 68, 420);
+            }
+        }
     }
 
     public static void AttachRowTone<T>(DataGridView grid, Func<T, RowTone> classifier)
@@ -296,6 +421,81 @@ public static class GridHelper
             row.DefaultCellStyle.BackColor = color;
             row.DefaultCellStyle.ForeColor = HeaderFore;
         };
+    }
+
+    /// <summary>
+    /// Paints a friendly, centered plain-English explanation whenever a grid has zero rows so
+    /// first-time users never wonder whether a blank box means loading, an error, or a strict filter.
+    /// </summary>
+    public static void AttachEmptyState(DataGridView grid, Func<string> messageProvider)
+    {
+        grid.Paint += (_, e) =>
+        {
+            if (grid.Rows.Count > 0 || grid.ClientSize.Width < 120 || grid.ClientSize.Height < 60)
+                return;
+
+            var message = messageProvider();
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            var topOffset = grid.ColumnHeadersVisible ? grid.ColumnHeadersHeight : 0;
+            var rect = new Rectangle(
+                24,
+                topOffset + 12,
+                Math.Max(80, grid.ClientSize.Width - 48),
+                Math.Max(40, grid.ClientSize.Height - topOffset - 24));
+
+            using var font = new Font("Segoe UI", 10f, FontStyle.Regular);
+            TextRenderer.DrawText(
+                e.Graphics,
+                message,
+                font,
+                rect,
+                MutedFore,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        };
+        grid.DataSourceChanged += (_, _) => grid.Invalidate();
+    }
+
+    public static Control CreateColorLegendBar()
+    {
+        var panel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            Padding = new Padding(8, 3, 8, 3),
+            BackColor = Color.White
+        };
+
+        void AddPill(string text, Color back, Color fore)
+        {
+            panel.Controls.Add(new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+                BackColor = back,
+                ForeColor = fore,
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 1, 8, 1)
+            });
+        }
+
+        panel.Controls.Add(new Label
+        {
+            Text = "Color guide:",
+            AutoSize = true,
+            ForeColor = MutedFore,
+            Font = new Font("Segoe UI", 8.25f),
+            Margin = new Padding(0, 4, 8, 2)
+        });
+        AddPill("Green = all good", GoodBack, SuccessAccent);
+        AddPill("Orange = look soon", WarnBack, WarnAccent);
+        AddPill("Red = needs action", BadBack, DangerAccent);
+        return panel;
     }
 
     public static TableLayoutPanel CreateFilterBar(string placeholder, out TextBox searchBox, params Control[] rightControls)
@@ -374,5 +574,59 @@ public static class GridHelper
                 return false;
         }
         return true;
+    }
+
+    public static void ExportGridToCsv(
+        DataGridView grid,
+        IWin32Window owner,
+        string suggestedFileName,
+        bool includeHiddenColumns = false)
+    {
+        var exportRows = grid.Rows.Cast<DataGridViewRow>().Where(r => !r.IsNewRow).ToList();
+        if (exportRows.Count == 0)
+        {
+            MessageBox.Show(owner, "There are no rows in this list to export yet.", "Nothing to export",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var columns = grid.Columns.Cast<DataGridViewColumn>()
+            .Where(c => includeHiddenColumns || c.Visible)
+            .OrderBy(c => c.DisplayIndex)
+            .ToList();
+
+        if (columns.Count == 0)
+        {
+            MessageBox.Show(owner, "No columns are visible to export.", "Nothing to export",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Save list as CSV",
+            Filter = "CSV file (*.csv)|*.csv",
+            FileName = suggestedFileName
+        };
+        if (sfd.ShowDialog(owner) != DialogResult.OK)
+            return;
+
+        try
+        {
+            var headers = columns.Select(c => c.HeaderText);
+            var rows = exportRows.Select(row => (IReadOnlyList<string>)columns
+                .Select(col => Convert.ToString(row.Cells[col.Index].FormattedValue ?? row.Cells[col.Index].Value) ?? "")
+                .ToList());
+
+            var csv = ReportExportService.BuildTableCsv(headers, rows);
+            File.WriteAllText(sfd.FileName, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            MessageBox.Show(owner, $"Exported {exportRows.Count} row(s) to:\n{sfd.FileName}", "CSV export complete",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            MessageBox.Show(owner, $"Could not save CSV file: {ex.Message}", "Export failed",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 }

@@ -19,7 +19,7 @@ public sealed class AboutDialog : Form
         var description = asm.GetCustomAttribute<AssemblyDescriptionAttribute>()?.Description
             ?? "Standalone Windows Forms tool for IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, and targeted rollback.";
 
-        Text = "About MICRON IIS SSL Manager";
+        Text = "About MICRO-ISS-Manager";
         GridHelper.ApplyAppIcon(this);
         Width = 820;
         Height = 640;
@@ -59,7 +59,7 @@ public sealed class AboutDialog : Form
         titleStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         titleStack.Controls.Add(new Label
         {
-            Text = $"MICRON IIS SSL Manager — Version {version}",
+            Text = $"MICRO-ISS-Manager — Version {version}",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Color.FromArgb(15, 23, 42),
             AutoSize = true,
@@ -148,7 +148,7 @@ public sealed class AboutDialog : Form
     {
         var sb = new StringBuilder();
         sb.AppendLine("APPLICATION & RUNTIME DETAILS");
-        sb.AppendLine($"  Application:         MICRON IIS SSL Manager");
+        sb.AppendLine($"  Application:         MICRO-ISS-Manager");
         sb.AppendLine($"  Version:             {version}");
         sb.AppendLine($"  Runtime:             {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"  OS / Architecture:   {Environment.OSVersion} ({RuntimeInformation.OSArchitecture})");
@@ -190,7 +190,7 @@ public sealed class AboutDialog : Form
         sb.AppendLine("  • Full IPv4 & IPv6 ([::], [addr]:port:host) binding parsing and HTTP.sys keying.");
         sb.AppendLine("  • Scoped CCS + SNI (hostname:port) HTTP.sys reconciliation.");
         sb.AppendLine("  • Complete Central Certificate Store workflow: Get/Enable/Configure/Disable/Clear");
-        sb.AppendLine("    (Clear-IISCentralCertProvider -Force), snapshot restore, store path tester,");
+        sb.AppendLine("    (native Registry + DPAPI, zero PowerShell), snapshot restore, store path tester,");
         sb.AppendLine("    non-overwriting store file import, backed-up renewal rotation, SAN-aware rename, orphan removal.");
         sb.AppendLine("  • Handoff renewal engine: dry-run planning, single & batch commits for CCS and");
         sb.AppendLine("    LocalMachine bindings, SecureString PFX password unlock, site restart & TLS re-probe.");
@@ -200,7 +200,7 @@ public sealed class AboutDialog : Form
         sb.AppendLine("    with quick-fix actions, and static + live domain/subdomain mismatch checks.");
         sb.AppendLine("  • External ACME client launcher (win-acme / Certify), CSR generator &");
         sb.AppendLine("    .cer/.p7b completion, on-demand online CRL/OCSP check, TLS 1.0–1.3 cipher audit,");
-        sb.AppendLine("    system readiness report, IIS Express/dev port filter, Web-Farm WinRM view,");
+        sb.AppendLine("    system readiness report, IIS Express/dev port filter, Web-Farm remote C# view,");
         sb.AppendLine("    and headless --audit CLI mode.");
         sb.AppendLine("  • HTML/CSV/JSON compliance export, backup health & retention pruning.");
         sb.AppendLine();
@@ -211,6 +211,15 @@ public sealed class AboutDialog : Form
         sb.AppendLine("    handling for entries written before the chain existed.");
         sb.AppendLine("  • CLI webhook notification, crash log, per-monitor DPI, and a Help topic for");
         sb.AppendLine("    every page.");
+        sb.AppendLine();
+        sb.AppendLine("[V0.1.0 Release]");
+        sb.AppendLine("  • Pure C# architecture (zero PowerShell / winrs): native Win32 httpapi.dll SSL");
+        sb.AppendLine("    binding engine, native Windows CCS registry + DPAPI, CryptoAPI SAN self-signed");
+        sb.AppendLine("    certificates, Windows Update + .msu IIS patch scanner/installer with CVE/CVSS.");
+        sb.AppendLine("  • Built-in RFC 8555 ACME v2 (Let's Encrypt HTTP-01) certificate issuer and installer.");
+        sb.AppendLine("  • Beginner-first Home overview, one-click Turn On HTTPS, External Reachability (DNS &");
+        sb.AppendLine("    Windows Firewall) checker, Recommended Server Security Pack, CIS IIS 10 checklist,");
+        sb.AppendLine("    automatic daily audit Task Scheduler setup, farm drift remediation, and Demo Mode.");
         return sb.ToString();
     }
 
@@ -240,9 +249,9 @@ public sealed class AboutDialog : Form
         sb.AppendLine("   SAN/CN validation follows standard single leftmost DNS wildcard semantics");
         sb.AppendLine("   (e.g., '*.example.com' covers 'app.example.com', not 'example.com' or sub-levels).");
         sb.AppendLine();
-        sb.AppendLine("6. Scope Boundary");
-        sb.AppendLine("   This utility does not issue certificates over ACME/public internet or run");
-        sb.AppendLine("   background scheduled renewal daemons.");
+        sb.AppendLine("6. Scope Boundary & Scheduling");
+        sb.AppendLine("   Built-in ACME v2 issuance uses HTTP-01 site-root verification when requested interactively,");
+        sb.AppendLine("   and Automatic Daily Audits run via Windows Task Scheduler calling headless '--audit'.");
         return sb.ToString();
     }
 }

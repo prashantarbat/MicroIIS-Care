@@ -1,3 +1,4 @@
+using System.Text;
 using System.Xml.Linq;
 using MicronIISSSLManager.Models;
 using MicronIISSSLManager.Services;
@@ -306,6 +307,57 @@ public sealed class HttpsPolicyServiceTests
 
         Assert.Single(records);
         Assert.Single(warnings);
+    }
+
+    [Fact]
+    public void LegacyEncodingIsReadAndTheDeclarationBecomesUtf8()
+    {
+        using var folder = new TempFolder();
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var windows1252 = Encoding.GetEncoding(1252);
+        const string original =
+            "<?xml version=\"1.0\" encoding=\"windows-1252\"?>\r\n" +
+            "<configuration>\r\n  <system.webServer>\r\n    <defaultDocument>\r\n      <files>\r\n" +
+            "        <add value=\"café.html\" />\r\n" +
+            "      </files>\r\n    </defaultDocument>\r\n  </system.webServer>\r\n</configuration>\r\n";
+        File.WriteAllBytes(folder.WebConfig, windows1252.GetBytes(original));
+
+        var service = new HttpsPolicyService();
+        var preview = service.Inspect("Portal", folder.Site, Both);
+
+        Assert.True(preview.Ok, preview.Error);
+        Assert.Contains("café.html", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("encoding=\"utf-8\"", preview.UpdatedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("windows-1252", preview.UpdatedText, StringComparison.OrdinalIgnoreCase);
+
+        var result = service.Apply(preview, Both, folder.Backups);
+
+        Assert.True(result.Ok, result.Error);
+        var bytes = File.ReadAllBytes(folder.WebConfig);
+        Assert.False(
+            bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF,
+            "The written file must not start with a UTF-8 byte-order mark.");
+
+        var written = Encoding.UTF8.GetString(bytes);
+        Assert.Contains("café.html", written, StringComparison.Ordinal);
+        Assert.Contains("encoding=\"utf-8\"", written, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("windows-1252", written, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(HttpsPolicyService.HstsHeaderName, written, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownDeclaredEncodingIsRefusedBeforeAnyWrite()
+    {
+        using var folder = new TempFolder();
+        const string text =
+            "<?xml version=\"1.0\" encoding=\"x-no-such-encoding\"?><configuration><system.webServer /></configuration>";
+        File.WriteAllBytes(folder.WebConfig, Encoding.ASCII.GetBytes(text));
+
+        var preview = new HttpsPolicyService().Inspect("Portal", folder.Site, Both);
+
+        Assert.False(preview.Ok);
+        Assert.Contains("cannot read", preview.Error, StringComparison.Ordinal);
+        Assert.Equal(text, File.ReadAllText(folder.WebConfig));
     }
 
     private sealed class TempFolder : IDisposable

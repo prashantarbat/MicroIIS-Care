@@ -54,6 +54,16 @@ public sealed class IisService
         return rows.OrderBy(x => x.SiteName).ThenBy(x => x.HostName).ToList();
     }
 
+    /// <summary>Lists every IIS website name, sorted, for pickers that add a new binding.</summary>
+    public IReadOnlyList<string> GetSiteNames()
+    {
+        using var manager = new ServerManager();
+        return manager.Sites
+            .Select(s => s.Name)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     /// <summary>
     /// Reads the plain HTTP bindings. The HTTPS coverage audit uses them to find websites that
     /// never use TLS or that still answer on port 80.
@@ -690,7 +700,11 @@ public sealed class IisService
             HttpSysSslMapping.NormalizeIp(right),
             StringComparison.OrdinalIgnoreCase);
 
-    private static HttpSysSslMapping? CapturePreviousMapping(BindingRecord selected)
+    /// <summary>
+    /// Reads the HTTP.sys SSL mapping that a binding depends on, so a backup can record the full
+    /// previous state. A failed read returns null and never blocks the change.
+    /// </summary>
+    public static HttpSysSslMapping? CapturePreviousMapping(BindingRecord selected)
     {
         try
         {

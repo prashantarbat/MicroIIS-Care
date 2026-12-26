@@ -46,7 +46,8 @@ public sealed class BackupService
         byte[]? previousHash,
         string previousStore,
         int sslFlags,
-        HttpSysSslMapping? previousMapping = null)
+        HttpSysSslMapping? previousMapping = null,
+        string action = BindingBackupActions.CertificateAssignment)
     {
         Directory.CreateDirectory(_backupFolder);
 
@@ -76,6 +77,7 @@ public sealed class BackupService
                 : "",
             PreviousStore = previousStore,
             SslFlags = sslFlags,
+            Action = action,
             MappingKey = previousMapping?.Key ?? "",
             PreviousMappingThumbprint = previousMapping?.CertificateThumbprint ?? "",
             PreviousMappingStore = previousMapping?.StoreName ?? "",
@@ -85,8 +87,13 @@ public sealed class BackupService
 
         try
         {
-            // Preserve the original IIS configuration as a recovery reference.
-            File.Copy(_configPath, configCopy, false);
+            // Preserve the original IIS configuration as a recovery reference and read the copy
+            // back, so a record never points at a broken or partial backup.
+            var sourceBytes = File.ReadAllBytes(_configPath);
+            File.WriteAllBytes(configCopy, sourceBytes);
+            if (!sourceBytes.AsSpan().SequenceEqual(File.ReadAllBytes(configCopy)))
+                throw new IOException($"The backup copy {configCopy} did not match applicationHost.config when read back.");
+
             File.WriteAllText(jsonPath, JsonSerializer.Serialize(file, SerializerOptions));
 
             return ToRecord(jsonPath, file, configCopy);
@@ -435,11 +442,17 @@ public sealed class BackupService
         {
             if (string.IsNullOrWhiteSpace(b.PreviousThumbprint))
             {
-                b.Restorable = string.IsNullOrWhiteSpace(b.MappingKey)
-                    ? "No previous cert recorded"
-                    : string.IsNullOrWhiteSpace(b.PreviousMappingThumbprint)
-                        ? "Mapping-only / CCS record"
-                        : "Ready (HTTP.sys mapping)";
+                b.Restorable = b.Action switch
+                {
+                    BindingBackupActions.RemoveBinding => "Ready (adds the binding back)",
+                    BindingBackupActions.CreateBinding => "Ready (removes the added binding)",
+                    BindingBackupActions.CertificateAssignment => string.IsNullOrWhiteSpace(b.MappingKey)
+                        ? "Nothing to restore (no previous certificate recorded)"
+                        : string.IsNullOrWhiteSpace(b.PreviousMappingThumbprint)
+                            ? "Mapping-only / CCS record"
+                            : "Ready (HTTP.sys mapping)",
+                    _ => "Nothing to restore (older record, no previous state)"
+                };
                 continue;
             }
 
@@ -581,6 +594,7 @@ public sealed class BackupService
             PreviousThumbprint = file.PreviousThumbprint,
             PreviousStore = file.PreviousStore,
             SslFlags = file.SslFlags,
+            Action = file.Action,
             MappingKey = file.MappingKey,
             PreviousMappingThumbprint = file.PreviousMappingThumbprint,
             PreviousMappingStore = file.PreviousMappingStore,
@@ -633,6 +647,7 @@ public sealed class BackupService
         public string PreviousThumbprint { get; set; } = "";
         public string PreviousStore { get; set; } = "";
         public int SslFlags { get; set; }
+        public string Action { get; set; } = "";
         public string MappingKey { get; set; } = "";
         public string PreviousMappingThumbprint { get; set; } = "";
         public string PreviousMappingStore { get; set; } = "";

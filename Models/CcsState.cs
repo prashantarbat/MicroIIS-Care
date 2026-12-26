@@ -46,8 +46,8 @@ public sealed record CcsState
     public bool HasPrivateKeyPassword { get; init; }
 
     /// <summary>
-    /// Where the state came from: "Get-IISCentralCertProvider" for a confirmed answer, or
-    /// "registry hints only" when IIS did not answer and nothing is asserted.
+    /// Where the state came from: "IIS CentralCertProvider registry" for a confirmed answer, or
+    /// "registry values (unverified)" / "no registry data" when IIS did not confirm the state.
     /// </summary>
     public string Source { get; init; } = "";
 

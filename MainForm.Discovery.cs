@@ -36,6 +36,8 @@ public sealed partial class MainForm
             return;
         }
 
+        _demoMode = false;
+
         if (!CheckIisBeforeRefresh()) return;
 
         _refreshing = true;
@@ -71,14 +73,14 @@ public sealed partial class MainForm
 
         if (check.Status == IisInstallationStatus.NotInstalled)
         {
-            _status.Text = "IIS is not installed. Install IIS Web Server and management components, then select Refresh IIS.";
+            _status.Text = "IIS (the web server program) is not installed on this computer.";
             if (!_iisPreflightWarningShown)
             {
                 MessageBox.Show(
                     this,
                     $"{check.Detail}{Environment.NewLine}{Environment.NewLine}" +
-                    "MICRON IIS SSL Manager needs IIS Web Server and its management components to inspect or manage website bindings. " +
-                    "Install IIS, then click Refresh IIS to continue.",
+                    "MICRO-ISS-Manager needs IIS (the web server program) to look at your websites. " +
+                    "Install IIS, then click 'Check again' to continue.",
                     "IIS is not installed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -87,13 +89,13 @@ public sealed partial class MainForm
             return false;
         }
 
-        _status.Text = "IIS installation could not be confirmed. Attempting to read IIS; see the setup check if discovery fails.";
+        _status.Text = "Could not confirm IIS is installed. MICRO will try to look at your websites anyway.";
         if (!_iisPreflightWarningShown)
         {
             MessageBox.Show(
                 this,
                 $"{check.Detail}{Environment.NewLine}{Environment.NewLine}" +
-                "MICRON will attempt IIS discovery. If it fails, verify the IIS Web Server role, management components, and access permissions.",
+                "MICRO-ISS-Manager will attempt IIS discovery. If it fails, verify the IIS Web Server role, management components, and access permissions.",
                 "Could not confirm IIS installation",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
@@ -104,7 +106,7 @@ public sealed partial class MainForm
 
     private async Task RunDiscoveryAsync()
     {
-        _status.Text = "Discovering IIS bindings, certificates, HTTP.sys mappings, and CCS state…";
+        _status.Text = "Looking at your websites and certificates. Please wait…";
 
         try
         {
@@ -158,19 +160,23 @@ public sealed partial class MainForm
             GridHelper.Bind(_backups, discovery.Backups);
             GridHelper.Bind(_ccsSnapshots, discovery.CcsSnapshots);
             GridHelper.Bind(_ccsFileBackups, discovery.CcsFileBackups);
+            ApplyBackupColumns();
+            UpdateBackupsLayoutVisibility();
             GridHelper.Bind(_handoffGrid, discovery.Handoff.Files);
+            ApplyRenewalColumns();
             ApplyCoverageFilter();
             _coverageState.Text = HttpsCoverageService.Summarize(_coverageRows);
             _toolTip.SetToolTip(_coverageState, _coverageState.Text);
 
-            _ccsStatus.Text = CcsService.Describe(discovery.Ccs, discovery.CcsFiles, discovery.CcsRows);
+            _ccsStatus.Text = DescribeCcsPlain(discovery.Ccs, discovery.CcsFiles, discovery.CcsRows);
             _toolTip.SetToolTip(_ccsStatus, _ccsStatus.Text);
 
             _handoffCaption.Text = discovery.Handoff.FolderExists
-                ? $"Handoff folder ({discovery.Handoff.Folder}): {discovery.Handoff.Files.Count} PFX file(s), {discovery.Handoff.Files.Count(f => f.Usable)} immediately usable"
+                ? $"New certificate files folder ({discovery.Handoff.Folder}): {discovery.Handoff.Files.Count} file(s), {discovery.Handoff.Files.Count(f => f.Usable)} ready to use"
                 : discovery.Handoff.Error;
 
             UpdateRenewalPosture(discovery.Bindings, discovery.CcsRows, discovery.CcsFiles, discovery.Handoff);
+        UpdateRenewalsLayoutVisibility();
 
             _mappingState.Text = DescribeMappings(discovery);
             _toolTip.SetToolTip(_mappingState, _mappingState.Text);
@@ -186,9 +192,9 @@ public sealed partial class MainForm
             _hasCompletedDiscovery = true;
             _iisDiscoveryAvailable = false;
             _certificateInventoryAvailable = false;
-            _mappingState.Text = $"Discovery failed: {ex.Message}";
+            _mappingState.Text = $"Could not look at the websites: {ex.Message}";
             MessageBox.Show(this, ex.Message, "Discovery error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _status.Text = "Discovery failed. Check IIS role, permissions, and application dependencies.";
+            _status.Text = "Could not look at your websites. Check that IIS is installed, then run as admin.";
             UpdateActionButtons();
         }
     }
@@ -239,7 +245,7 @@ public sealed partial class MainForm
         }
         catch (Exception ex)
         {
-            dataWarnings.Add($"CCS configuration snapshots could not be read: {ex.Message}");
+            dataWarnings.Add($"Saved shared folder settings could not be read: {ex.Message}");
         }
         try
         {
@@ -251,7 +257,7 @@ public sealed partial class MainForm
             dataWarnings.Add($"CCS file backups could not be read: {ex.Message}");
         }
 
-        var ccs = new CcsState { Availability = CcsAvailability.Unconfirmed, Detail = "CCS state was not read." };
+        var ccs = new CcsState { Availability = CcsAvailability.Unconfirmed, Detail = "The shared folder state was not read." };
         IReadOnlyList<CcsCertificateFile> ccsFiles = Array.Empty<CcsCertificateFile>();
         IReadOnlyList<CcsBindingResolution> ccsRows = Array.Empty<CcsBindingResolution>();
 
@@ -275,7 +281,7 @@ public sealed partial class MainForm
 
         var httpSys = _httpSys.GetSslMappings();
         if (!httpSys.Succeeded)
-            dataWarnings.Add($"HTTP.sys mapping discovery failed: {httpSys.Error}");
+            dataWarnings.Add($"The Windows address list could not be read: {httpSys.Error}");
         dataWarnings.AddRange(httpSys.Warnings.Select(warning => $"HTTP.sys discovery warning: {warning}"));
 
         var handoff = _renewalHandoff.Read(settings.HandoffFolder);
@@ -311,8 +317,10 @@ public sealed partial class MainForm
     {
         var q = _bindFilter.Text;
         var filtered = _bindingRows.Where(b =>
-            GridHelper.MatchesAny(q, b.SiteName, b.BindingInformation, b.HostName, b.CertificateThumbprint, b.CertificateSubject, b.CertificateStatus, b.LiveTls, b.SslMode));
+            GridHelper.MatchesAny(q, b.SiteName, b.BindingInformation, b.HostName, b.CertificateThumbprint, b.CertificateSubject,
+                b.CertificateStatus, PlainCertificateStatus(b.CertificateStatus), b.LiveTls, PlainTlsResult(b.LiveTls), b.SslMode));
         GridHelper.Bind(_bindings, filtered);
+        ApplyBindingColumns();
     }
 
     private void ApplyCertificatesFilter()
@@ -320,8 +328,9 @@ public sealed partial class MainForm
         var q = _certFilter.Text;
         var filtered = _certRows.Where(c =>
             (!_certUnusedOnly.Checked || c.CanRemove || c.IsExpired) &&
-            GridHelper.MatchesAny(q, c.Subject, c.DnsNames, c.Thumbprint, c.Issuer, c.Usage, c.UsedBy));
+            GridHelper.MatchesAny(q, c.Subject, c.DnsNames, c.Thumbprint, c.Issuer, c.Usage, PlainUsage(c.Usage), c.UsedBy));
         GridHelper.Bind(_certificates, filtered);
+        ApplyCertificateColumns();
     }
 
     private void ApplyMappingsFilter()
@@ -330,16 +339,20 @@ public sealed partial class MainForm
         var filtered = _mappingRows.Where(m =>
             (!_hideDevHttpSys.Checked || !SslMappingReconciler.IsDevNoise(m)) &&
             (!_httpSysIssuesOnly.Checked || SslMappingReconciler.IsIssue(m)) &&
-            GridHelper.MatchesAny(q, m.Endpoint, m.EndpointType, m.IisBinding, m.ServedCertificate, m.Status, m.SslMode));
+            GridHelper.MatchesAny(q, m.Endpoint, m.EndpointType, m.IisBinding, m.ServedCertificate, m.Status,
+                PlainMappingStatus(m.Status), m.SslMode, PlainSslMode(m.SslMode)));
         GridHelper.Bind(_mappings, filtered);
+        ApplyMappingColumns();
     }
 
     private void ApplyCoverageFilter()
     {
         var q = _coverageFilter.Text;
         var filtered = _coverageRows.Where(r =>
-            GridHelper.MatchesAny(q, r.SiteName, r.Endpoint, r.HostName, r.Port.ToString(), r.Https, r.Assessment));
+            GridHelper.MatchesAny(q, r.SiteName, r.Endpoint, r.HostName, r.Port.ToString(), r.Https, r.Assessment,
+                PlainAssessment(r.Assessment), r.LiveCheck, PlainLiveCheck(r.LiveCheck)));
         GridHelper.Bind(_plainHttpGrid, filtered);
+        ApplyCoverageColumns();
     }
 
     private void ApplyCcsFilesFilter()
@@ -348,6 +361,7 @@ public sealed partial class MainForm
         var filtered = _ccsFileRows.Where(f =>
             GridHelper.MatchesAny(q, f.FileName, f.Subject, f.DnsNames, f.Thumbprint, f.Naming, f.Status));
         GridHelper.Bind(_ccsFiles, filtered);
+        ApplyCcsColumns();
     }
 
     private void ApplyRenewalFilter()
@@ -356,6 +370,7 @@ public sealed partial class MainForm
         var filtered = _renewalRows.Where(r =>
             GridHelper.MatchesAny(q, r.SiteName, r.BindingInformation, r.HostName, r.ServedBy, r.Certificate, r.Verdict, r.Handoff));
         GridHelper.Bind(_renewal, filtered);
+        ApplyRenewalColumns();
     }
 
     private void ReapplyProbeCache(IReadOnlyList<BindingRecord> bindings)
@@ -394,7 +409,7 @@ public sealed partial class MainForm
 
         _probing = true;
         UpdateActionButtons();
-        _status.Text = $"Probing {targets.Count} HTTPS binding(s) with a live TLS handshake…";
+        _status.Text = $"Testing {targets.Count} website(s) now. Please wait…";
 
         try
         {
@@ -425,17 +440,17 @@ public sealed partial class MainForm
                 UpdateDashboard();
 
             var failed = results.Count(r => !r.Result.Succeeded);
-            var status = $"TLS probe: {results.Count - failed} of {results.Count} binding(s) answered with a certificate; {failed} did not.";
+            var status = $"Test finished: {results.Count - failed} of {results.Count} website(s) answered, {failed} did not.";
             if (applied < results.Count)
-                status += $" {results.Count - applied} result(s) were discarded because those bindings changed during the probe.";
+                status += $" {results.Count - applied} result(s) were skipped because the website changed during the test.";
 
-            _status.Text = status + " Revocation is not checked by the probe.";
+            _status.Text = status;
         }
         catch (Exception ex)
         {
             if (IsDisposed) return;
             MessageBox.Show(this, ex.Message, "TLS verification failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _status.Text = "TLS verification failed.";
+            _status.Text = "The website test could not run.";
         }
         finally
         {
@@ -515,6 +530,65 @@ public sealed partial class MainForm
         {
             // A locked-down policy can block the registry read; the rest of the audit still runs.
         }
+
+        try
+        {
+            if (_cisBenchmarks.Audit() is { } baseline)
+                combined.Add(baseline);
+        }
+        catch (Exception)
+        {
+            // The checklist read must never hide the other findings.
+        }
+
+        try
+        {
+            var patch = _iisPatch.Check();
+            if (patch.NeedsPatch)
+            {
+                var missing = patch.Items
+                    .Where(item => item.State == IisPatchState.MissingPatch)
+                    .Select(item => item.Cve);
+                combined.Add(new HealthFinding
+                {
+                    Severity = "Critical",
+                    Category = "Missing IIS security patch",
+                    Target = "IIS on this server",
+                    Message = $"{patch.Headline} Missing fix: {string.Join(", ", missing)}. {patch.Advice}",
+                    ActionLabel = "Check IIS security patches",
+                    ActionKind = FindingActionKind.OpenIisPatchCheck
+                });
+            }
+            else if (patch.NoFixCount > 0 && patch.IisInstalled)
+            {
+                combined.Add(new HealthFinding
+                {
+                    Severity = "Warning",
+                    Category = "IIS security patch not available",
+                    Target = "IIS on this server",
+                    Message = patch.Headline + " " + patch.Advice,
+                    ActionLabel = "Check IIS security patches",
+                    ActionKind = FindingActionKind.OpenIisPatchCheck
+                });
+            }
+            else if (patch.NeedsRestart)
+            {
+                combined.Add(new HealthFinding
+                {
+                    Severity = "Warning",
+                    Category = "Restart needed for IIS security update",
+                    Target = "Windows",
+                    Message = patch.Headline + " " + patch.Advice,
+                    ActionLabel = "Check IIS security patches",
+                    ActionKind = FindingActionKind.OpenIisPatchCheck
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // The patch check must never hide the other findings.
+        }
+
         foreach (var pf in _protocolFindings.Values)
             combined.Add(pf);
         foreach (var warning in _dataWarnings)
@@ -543,7 +617,8 @@ public sealed partial class MainForm
         }
 
         _detailedFindings = combined;
-        _healthFindings.Text = $"Findings ({combined.Count(f => !f.SuppressionActive)})";
+        _healthFindings.Text = $"Problems ({combined.Count(f => !f.SuppressionActive)})";
+        UpdateFindingsButtonStyle();
     }
 
     private void ShowHealthFindings()
@@ -581,7 +656,7 @@ public sealed partial class MainForm
 
         RefreshHealthFindings();
         UpdateDashboard();
-        _status.Text = $"Accepted risk saved for '{finding.Category}'. Review on {reviewLocal:yyyy-MM-dd}.";
+        _status.Text = $"Saved. MICRO will not show this problem again until {reviewLocal:yyyy-MM-dd}.";
     }
 
     /// <summary>Removes an accepted risk so the finding returns to the queue and the count.</summary>
@@ -603,7 +678,7 @@ public sealed partial class MainForm
 
         RefreshHealthFindings();
         UpdateDashboard();
-        _status.Text = $"Acceptance removed for '{finding.Category}'. The finding is back in the queue.";
+        _status.Text = "Removed. The problem is back on your list.";
     }
 
     private void ExecuteFindingAction(HealthFinding finding, bool runRemediation)
@@ -653,6 +728,14 @@ public sealed partial class MainForm
 
             case FindingActionKind.HardenTls:
                 OpenTlsHardening();
+                break;
+
+            case FindingActionKind.OpenCisChecklist:
+                OpenCisChecklist();
+                break;
+
+            case FindingActionKind.OpenIisPatchCheck:
+                OpenIisPatchCheck();
                 break;
 
             case FindingActionKind.ConfigureCcs:
@@ -735,10 +818,10 @@ public sealed partial class MainForm
     {
         var httpSys = discovery.Mappings;
         if (!httpSys.Succeeded)
-            return $"HTTP.sys mapping discovery failed: {httpSys.Error}";
+            return $"The Windows address list could not be read: {httpSys.Error}";
 
-        var text = $"What HTTP.sys serves: {httpSys.Mappings.Count} SSL mapping(s) read via {httpSys.Source}, reconciled against {discovery.Bindings.Count} IIS HTTPS binding(s).";
-        if (discovery.IisError.Length > 0) text += $" IIS bindings could not be read: {discovery.IisError}";
+        var text = $"Windows has {httpSys.Mappings.Count} secure website address(es). MICRO compared them with {discovery.Bindings.Count} secure website address(es) in IIS.";
+        if (discovery.IisError.Length > 0) text += $" The website list could not be read: {discovery.IisError}";
         if (httpSys.Warnings.Count > 0)
         {
             text += " " + string.Join(" ", httpSys.Warnings.Take(3));
@@ -749,22 +832,28 @@ public sealed partial class MainForm
 
     private static string Summarize(DiscoveryResult discovery, IReadOnlyList<SslMappingRow> rows)
     {
-        var text = $"Discovered {discovery.Bindings.Count} HTTPS bindings, {discovery.Certificates.Count} certificates, {discovery.Mappings.Mappings.Count} HTTP.sys mappings.";
-        text += discovery.Mappings.Succeeded
-            ? $" {rows.Count(SslMappingReconciler.IsIssue)} reconciliation issue(s)."
-            : " HTTP.sys mapping discovery failed.";
+        var text = $"Found {discovery.Bindings.Count} secure website(s) and {discovery.Certificates.Count} certificate(s).";
+        if (discovery.Mappings.Succeeded)
+        {
+            var issues = rows.Count(SslMappingReconciler.IsIssue);
+            text += issues > 0 ? $" {issues} thing(s) need a look." : " Everything looks fine.";
+        }
+        else
+        {
+            text += " One part of the server could not be read.";
+        }
 
-        if (discovery.IisError.Length > 0) text += " IIS discovery failed.";
-        if (discovery.CertificateError.Length > 0) text += $" Certificate inventory failed: {discovery.CertificateError}";
-        if (discovery.HealthFindings.Count > 0) text += $" {discovery.HealthFindings.Count} topology finding(s).";
+        if (discovery.IisError.Length > 0) text += " Your websites could not be read.";
+        if (discovery.CertificateError.Length > 0) text += $" Your certificates could not be read: {discovery.CertificateError}";
+        if (discovery.HealthFindings.Count > 0) text += $" {discovery.HealthFindings.Count} problem(s) found.";
 
         if (discovery.CcsRows.Count > 0)
-            text += $" CCS: {discovery.CcsRows.Count} binding(s), {discovery.CcsRows.Count(r => !r.Ok)} unresolved.";
+            text += $" Shared certificate folder: {discovery.CcsRows.Count} website(s), {discovery.CcsRows.Count(r => !r.Ok)} not working.";
         else if (discovery.Ccs.Availability == CcsAvailability.Disabled)
-            text += " CCS is installed but disabled.";
+            text += " Shared certificate folder is turned off.";
 
         if (discovery.DataWarnings.Count > 0)
-            text += $" {discovery.DataWarnings.Count} data warning(s); see Findings for details.";
+            text += $" {discovery.DataWarnings.Count} part(s) could not be read. See 'Problems' for details.";
 
         return text;
     }

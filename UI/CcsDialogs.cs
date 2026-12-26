@@ -23,7 +23,7 @@ public sealed class CcsSettingsDialog : Form
 
     public CcsSettingsDialog(CcsState state)
     {
-        Text = state.Enabled ? "Central certificate store settings" : "Enable central certificate store";
+        Text = state.Enabled ? "Shared certificate folder settings" : "Turn on the shared certificate folder";
         GridHelper.ApplyAppIcon(this);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
@@ -49,11 +49,13 @@ public sealed class CcsSettingsDialog : Form
         _path.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         var browse = new Button { Text = "Browse…", Anchor = AnchorStyles.Right };
         var testBtn = new Button { Text = "Test path", Anchor = AnchorStyles.Right };
-        GridHelper.StyleButton(browse, minWidth: 82);
-        GridHelper.StyleButton(testBtn, minWidth: 82);
+        GridHelper.StyleButton(browse, minWidth: 108);
+        GridHelper.StyleButton(testBtn, minWidth: 108);
+        testBtn.Text = "Check folder";
+        browse.Text = "Choose folder…";
         browse.Click += (_, _) =>
         {
-            using var dlg = new FolderBrowserDialog { Description = "Select CCS store folder", InitialDirectory = _path.Text };
+            using var dlg = new FolderBrowserDialog { Description = "Choose the shared folder that holds your certificate files", InitialDirectory = _path.Text };
             if (dlg.ShowDialog(this) == DialogResult.OK)
                 _path.Text = dlg.SelectedPath;
         };
@@ -81,17 +83,17 @@ public sealed class CcsSettingsDialog : Form
             layout.Controls.Add(control, 1, row);
         }
 
-        AddRow(0, "Store folder", pathPanel);
-        AddRow(1, "Share identity", _identity);
-        AddRow(2, "Share password", _sharePassword);
-        AddRow(3, "Private-key password", _keyPassword);
+        AddRow(0, "Certificate folder", pathPanel);
+        AddRow(1, "User name for the shared folder", _identity);
+        AddRow(2, "Password for the shared folder", _sharePassword);
+        AddRow(3, "Password for the .pfx files", _keyPassword);
 
         layout.SetColumnSpan(_testResult, 2);
         layout.Controls.Add(_testResult, 0, 4);
 
         var hint = new Label
         {
-            Text = "Full path or UNC share IIS reads certificates from. Leave a password blank to keep the current one, or use Clear CCS settings to wipe stored path/credentials.",
+            Text = "Type the full path of the folder that IIS reads certificates from, for example C:\\Certificates or \\\\server\\share. IIS looks there for a file named after each website address. Leave a password blank to keep the current one. Use 'Clear settings…' to remove the saved folder and passwords.",
             AutoSize = true,
             MaximumSize = new Size(580, 0),
             Margin = new Padding(0, 8, 0, 0)
@@ -101,7 +103,7 @@ public sealed class CcsSettingsDialog : Form
 
         var ok = new Button { Text = "Continue", DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
-        var clearBtn = new Button { Text = "Clear CCS settings…" };
+        var clearBtn = new Button { Text = "Clear settings…" };
         clearBtn.Click += (_, _) =>
         {
             ClearRequested = true;
@@ -123,7 +125,7 @@ public sealed class CcsSettingsDialog : Form
         if (path.Length == 0)
         {
             _testResult.ForeColor = Color.DarkRed;
-            _testResult.Text = "Enter a local folder or UNC share first.";
+            _testResult.Text = "Type a folder path first.";
             return;
         }
 
@@ -132,18 +134,18 @@ public sealed class CcsSettingsDialog : Form
             if (!Directory.Exists(path))
             {
                 _testResult.ForeColor = Color.DarkRed;
-                _testResult.Text = $"Folder not found or unreachable from this account: {path}";
+                _testResult.Text = $"MICRON cannot find or open this folder with the current user: {path}";
                 return;
             }
 
             var pfxCount = Directory.EnumerateFiles(path, "*.pfx", SearchOption.TopDirectoryOnly).Count();
             _testResult.ForeColor = Color.DarkGreen;
-            _testResult.Text = $"Reachable: found {pfxCount} PFX file(s) in {path}.";
+            _testResult.Text = $"Good: MICRON opened the folder and found {pfxCount} .pfx file(s) in {path}.";
         }
         catch (Exception ex)
         {
             _testResult.ForeColor = Color.DarkRed;
-            _testResult.Text = $"Access check failed: {ex.Message}";
+            _testResult.Text = $"MICRON could not check the folder: {ex.Message}";
         }
     }
 
@@ -180,7 +182,7 @@ public sealed class CcsStoreFileDialog : Form
 
     public CcsStoreFileDialog(string storePath, string hostName)
     {
-        Text = "Import a CCS store file";
+        Text = "Add a certificate file to the shared folder";
         GridHelper.ApplyAppIcon(this);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
@@ -196,8 +198,8 @@ public sealed class CcsStoreFileDialog : Form
         {
             using var picker = new OpenFileDialog
             {
-                Filter = "PFX / PKCS#12 (*.pfx;*.p12)|*.pfx;*.p12",
-                Title = "Select the store PFX"
+                Filter = "Certificate file (*.pfx;*.p12)|*.pfx;*.p12",
+                Title = "Choose the certificate file"
             };
             if (picker.ShowDialog(this) == DialogResult.OK)
                 _file.Text = picker.FileName;
@@ -237,13 +239,13 @@ public sealed class CcsStoreFileDialog : Form
             layout.Controls.Add(control, 1, row);
         }
 
-        AddRow(0, "PFX file", fileRow);
-        AddRow(1, "Host name", _host);
-        AddRow(2, "PFX password", _password);
+        AddRow(0, "Certificate file (.pfx)", fileRow);
+        AddRow(1, "Website address (host name)", _host);
+        AddRow(2, "Password for the .pfx file", _password);
 
         var hint = new Label
         {
-            Text = $"Written to {storePath} using the host-name.pfx convention. Existing files are never overwritten by manual imports; use the confirmed renewal workflow to rotate one. The PFX bytes are written unchanged, so a store configured with a private-key password needs every file protected by that password. The password only opens the PFX; it is never logged or saved.",
+            Text = $"MICRON copies the certificate file to {storePath} and names it after the website address (for example shop.example.com.pfx). It does not overwrite an existing file. To replace an old certificate, use the renewal steps. If the shared folder needs a password to read the secret key, every file must use that same password. MICRON uses the password only to open this file. It does not write the password to a log or save it.",
             AutoSize = true,
             MaximumSize = new Size(470, 0),
             Margin = new Padding(0, 10, 0, 0)
@@ -251,7 +253,7 @@ public sealed class CcsStoreFileDialog : Form
         layout.SetColumnSpan(hint, 2);
         layout.Controls.Add(hint, 0, 3);
 
-        var ok = new Button { Text = "Continue", DialogResult = DialogResult.OK };
+        var ok = new Button { Text = "Add this file", DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
         var buttons = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel);
 
@@ -284,7 +286,7 @@ public sealed class RenameChoiceDialog : Form
 
     public RenameChoiceDialog(string currentName, IReadOnlyList<string> candidates)
     {
-        Text = $"Choose target filename for {currentName}";
+        Text = $"Choose a file name for {currentName}";
         GridHelper.ApplyAppIcon(this);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
@@ -301,12 +303,12 @@ public sealed class RenameChoiceDialog : Form
         body.Controls.Add(_choices);
         body.Controls.Add(new Label
         {
-            Text = $"The certificate in {currentName} covers multiple DNS names. Pick the store filename to rename it to:",
+            Text = $"The certificate in {currentName} covers more than one web address. Pick the file name to use for it:",
             Dock = DockStyle.Top,
             Height = 44
         });
 
-        var ok = new Button { Text = "Continue", DialogResult = DialogResult.OK };
+        var ok = new Button { Text = "Use this name", DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
         var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel);
 

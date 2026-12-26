@@ -19,6 +19,8 @@ public sealed partial class MainForm : Form
     private readonly RenewalHandoffService _renewalHandoff = new();
     private readonly AppSettingsService _settingsService = new();
     private readonly ReadinessCheckService _readinessCheck = new();
+    private readonly CisIisBenchmarkService _cisBenchmarks = new();
+    private readonly IisPatchService _iisPatch = new();
 
     private AppSettings _settings;
     private string _settingsLoadWarning = "";
@@ -26,15 +28,20 @@ public sealed partial class MainForm : Form
     private CcsFileService _ccsFileService;
 
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, ShowToolTips = true };
-    private readonly TabPage _homeTab = new("Overview");
-    private readonly TabPage _bindTab = new("IIS Bindings");
-    private readonly TabPage _certTab = new("Certificates");
-    private readonly TabPage _mapTab = new("What Windows Serves");
-    private readonly TabPage _ccsTab = new("Central Store");
-    private readonly TabPage _renewalTab = new("Renewals");
-    private readonly TabPage _backupTab = new("Backups & Restore");
-    private readonly TabPage _farmTab = new("Multi-Server");
-    private readonly TabPage _coverageTab = new("HTTP Coverage");
+    private readonly TabPage _homeTab = new("Home");
+    private readonly TabPage _bindTab = new("My websites");
+    private readonly TabPage _certTab = new("My certificates");
+    private readonly TabPage _mapTab = new("What visitors see");
+    private readonly TabPage _ccsTab = new("Shared folder");
+    private readonly TabPage _renewalTab = new("Renew certificates");
+    private readonly TabPage _backupTab = new("Undo a change");
+    private readonly TabPage _farmTab = new("Other servers");
+    private readonly TabPage _coverageTab = new("Unsafe web addresses");
+
+    private readonly Dictionary<TabPage, Button> _navButtons = new();
+    private readonly Dictionary<TabPage, Label> _navBadges = new();
+    private readonly Dictionary<TabPage, TextBox> _tabFilters = new();
+    private readonly Button _sidebarAdminBtn = new();
 
     private readonly ProgressBar _dashboardProgress = new()
     {
@@ -47,14 +54,24 @@ public sealed partial class MainForm : Form
 
     private readonly Label _status = new();
     private readonly Button _refresh = new();
+    private readonly Button _easyWizardBtn = new();
+    private readonly Button _guidedTopBtn = new();
     private readonly Button _import = new();
-    private readonly Button _assign = new();
     private readonly Button _verify = new();
-    private readonly Button _verifySelected = new();
     private readonly Button _healthFindings = new();
-    private readonly Button _exportReport = new();
+    // Kept hidden in the top bar; the smoke test finds it by name and text.
+    private readonly Button _cisChecklistBtn = new() { Name = "TopCisChecklistButton" };
     private readonly Button _settingsBtn = new();
+    private readonly Button _viewModeBtn = new();
     private readonly Button _relaunchAdmin = new();
+    private MenuStrip _menuStrip = null!;
+    private Control? _sidebarCertItem;
+    private Control? _sidebarAdvancedToggle;
+    private IReadOnlyList<Control> _sidebarAdvancedItems = Array.Empty<Control>();
+    private FileSystemWatcher? _handoffWatcher;
+    private readonly System.Windows.Forms.Timer _handoffDebounce = new() { Interval = 900 };
+    private string _pendingHandoffNotice = "";
+    private bool _easyMode = true;
 
     private IReadOnlyList<BindingRecord> _bindingRows = Array.Empty<BindingRecord>();
     private IReadOnlyList<CertificateHygieneRow> _certRows = Array.Empty<CertificateHygieneRow>();
@@ -79,6 +96,7 @@ public sealed partial class MainForm : Form
     private readonly Dictionary<string, (TlsProbeResult Result, string ExpectedThumbprint, DateTime ProbedAt)> _probeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly UiResumeState? _resumeState;
 
+    private bool _demoMode;
     private bool _refreshing;
     private bool _refreshPending;
     private bool _hasCompletedDiscovery;
@@ -98,10 +116,11 @@ public sealed partial class MainForm : Form
         var settingsLoad = _settingsService.Load();
         _settings = settingsLoad.Settings;
         _settingsLoadWarning = settingsLoad.Error;
+        _easyMode = resumeState?.EasyMode ?? _settings.EasyMode;
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
 
-        Text = $"MICRON IIS SSL Manager — V{AppInfo.Version}";
+        Text = $"MICRO-ISS-Manager — V{AppInfo.Version}";
         GridHelper.ApplyAppIcon(this);
         Width = 1400;
         Height = 820;
@@ -111,20 +130,35 @@ public sealed partial class MainForm : Form
         {
             if (!_siteMigrationBusy) return;
             e.Cancel = true;
-            Refuse("Wait for the website migration to finish before closing MICRON IIS SSL Manager.", "Website migration in progress");
+            Refuse("Wait for the website migration to finish before closing MICRO-ISS-Manager.", "Website migration in progress");
         };
 
         var top = GridHelper.CreateActionFlowBar(
             DockStyle.Top,
             FlowDirection.LeftToRight,
-            ConfigureTopButton(_refresh, "Refresh IIS", (_, _) => RefreshData()),
-            ConfigureTopButton(_import, "Import PFX", (_, _) => ImportPfx()),
-            ConfigureTopButton(_assign, "Assign Certificate", (_, _) => AssignSelected()),
-            ConfigureTopButton(_verify, "Verify TLS (SNI)", (_, _) => VerifyTlsAll()),
-            ConfigureTopButton(_verifySelected, "Verify Selected", (_, _) => VerifySelectedBinding()),
-            ConfigureTopButton(_healthFindings, "Findings (0)", (_, _) => ShowHealthFindings()),
-            ConfigureTopButton(_exportReport, "Export Report…", (_, _) => ExportReport()),
-            ConfigureTopButton(_settingsBtn, "Settings…", (_, _) => OpenSettings()));
+            ConfigureTopButton(_refresh, "Check websites", (_, _) => RefreshData()),
+            ConfigureTopButton(_easyWizardBtn, "Add certificate…", (_, _) => OpenEasyCertificateWizard()),
+            ConfigureTopButton(_guidedTopBtn, "Fix a problem…", (_, _) => OpenGuidedAssistant()),
+            ConfigureTopButton(_verify, "Test websites live", (_, _) => VerifyTlsAll()),
+            ConfigureTopButton(_healthFindings, "Problems (0)", (_, _) => ShowHealthFindings()),
+            ConfigureTopButton(_import, "Import PFX…", (_, _) => ImportPfx()),
+            ConfigureTopButton(_settingsBtn, "Settings…", (_, _) => OpenSettings()),
+            ConfigureTopButton(_viewModeBtn, "Switch to IT Pro View", (_, _) => ToggleViewMode()),
+            ConfigureTopButton(_cisChecklistBtn, "CIS IIS Checklist…", (_, _) => OpenCisChecklist()));
+        GridHelper.StylePrimaryButton(_refresh, minWidth: 124);
+        GridHelper.StylePrimaryButton(_easyWizardBtn, minWidth: 148);
+        GridHelper.StyleButton(_guidedTopBtn, minWidth: 132);
+        GridHelper.StyleButton(_viewModeBtn, minWidth: 165);
+        // The CIS checklist and other advanced actions live in the menus; keep it hidden here.
+        _cisChecklistBtn.Visible = false;
+        _toolTip.SetToolTip(_refresh, "Check your websites again (F5)");
+        _toolTip.SetToolTip(_easyWizardBtn, "Follow 3 easy steps to put a certificate onto a website");
+        _toolTip.SetToolTip(_guidedTopBtn, "Pick a website and follow simple steps to fix a problem (F2)");
+        _toolTip.SetToolTip(_import, "Add a certificate file (.pfx) to the computer store (Ctrl+I)");
+        _toolTip.SetToolTip(_verify, "Open each secure website and check that visitors see a valid certificate");
+        _toolTip.SetToolTip(_healthFindings, "See all problems MICRO found (F8)");
+        _toolTip.SetToolTip(_settingsBtn, "Change folders, renewal warning days, and other options");
+        _toolTip.SetToolTip(_viewModeBtn, "Switch between Grandma-friendly Simple View and full IT Pro View");
 
         BuildBindingsTab();
         BuildCertificatesTab();
@@ -134,20 +168,31 @@ public sealed partial class MainForm : Form
         BuildBackupsTab();
         BuildFarmTab();
         BuildCoverageTab();
-        _homeTab.ToolTipText = "A plain-language summary of server health and common tasks.";
-        _bindTab.ToolTipText = "IIS websites and the HTTPS endpoints configured for them.";
-        _certTab.ToolTipText = "Certificates installed in the Windows computer certificate store.";
-        _mapTab.ToolTipText = "The SSL certificates Windows HTTP.sys is actually configured to serve.";
-        _ccsTab.ToolTipText = "Central Certificate Store settings, bindings, and certificate files.";
-        _renewalTab.ToolTipText = "Certificates that need renewal and staged renewal files.";
-        _backupTab.ToolTipText = "Saved changes and options to restore previous settings.";
-        _farmTab.ToolTipText = "Compare certificate and binding health across servers.";
-        _coverageTab.ToolTipText = "IIS websites and endpoints that still answer on plain HTTP.";
+        _homeTab.ToolTipText = "Start here. A plain summary of your websites and what to do next.";
+        _bindTab.ToolTipText = "Your websites and the secure (HTTPS) addresses visitors use.";
+        _certTab.ToolTipText = "Certificates installed on this computer.";
+        _mapTab.ToolTipText = "Advanced: the certificates Windows really sends to visitors.";
+        _ccsTab.ToolTipText = "Advanced: a shared folder of certificate files Windows loads by website name.";
+        _renewalTab.ToolTipText = "Certificates that are old or will expire soon.";
+        _backupTab.ToolTipText = "Saved changes you can put back.";
+        _farmTab.ToolTipText = "Advanced: compare certificates with other servers.";
+        _coverageTab.ToolTipText = "Advanced: websites that still open on an unsafe address (plain HTTP).";
         _homeTab.Controls.Add(BuildHomeTab());
         _tabs.TabPages.AddRange([_homeTab, _bindTab, _certTab, _mapTab, _ccsTab, _renewalTab, _backupTab, _farmTab, _coverageTab]);
 
+        // Hide the default cramped top tab strip; navigation is driven by the left sidebar.
+        _tabs.Appearance = TabAppearance.FlatButtons;
+        _tabs.ItemSize = new Size(0, 1);
+        _tabs.SizeMode = TabSizeMode.Fixed;
+        _tabs.Padding = Point.Empty;
+        _tabs.SelectedIndexChanged += (_, _) => UpdateSidebarSelection();
+        _tabs.HandleCreated += (_, _) => UpdateSidebarSelection();
+
+        RegisterTabFilters();
+        var sidebar = BuildSidebar();
+
         // Status bar + optional UAC relaunch
-        _relaunchAdmin.Text = "Relaunch as Administrator";
+        _relaunchAdmin.Text = "Restart as admin";
         _relaunchAdmin.Visible = !IsAdministrator();
         _relaunchAdmin.Click += (_, _) => RelaunchAsAdministrator();
         _status.Dock = DockStyle.Fill;
@@ -173,20 +218,46 @@ public sealed partial class MainForm : Form
         statusBar.Controls.Add(_dashboardProgress, 1, 0);
         statusBar.Controls.Add(_relaunchAdmin, 2, 0);
 
-        var menuStrip = BuildMainMenu();
-        MainMenuStrip = menuStrip;
+        var topDivider = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 1,
+            BackColor = Color.FromArgb(226, 232, 240)
+        };
+        var statusDivider = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 1,
+            BackColor = Color.FromArgb(226, 232, 240)
+        };
+
+        _menuStrip = BuildMainMenu();
+        MainMenuStrip = _menuStrip;
 
         Controls.Add(_tabs);
+        Controls.Add(sidebar);
+        Controls.Add(topDivider);
         Controls.Add(top);
-        Controls.Add(menuStrip);
+        Controls.Add(_menuStrip);
+        Controls.Add(statusDivider);
         Controls.Add(statusBar);
 
+        ApplyViewMode();
+        UpdateSidebarSelection();
         AttachContextMenus();
         UpdateActionButtons();
+        _handoffDebounce.Tick += (_, _) => OnHandoffWatcherTick();
+        ConfigureHandoffWatcher();
+        FormClosed += (_, _) =>
+        {
+            _handoffDebounce.Stop();
+            _handoffDebounce.Dispose();
+            _handoffWatcher?.Dispose();
+        };
 
         _status.Text = IsAdministrator()
-            ? "Administrator mode. Review every change before applying."
-            : "Read-only mode: click 'Relaunch as Administrator' to make IIS or store changes.";
+            ? "Ready. You can make changes. MICRO saves a backup before every change."
+            : "Ready to look only. Click 'Restart as admin' to make changes.";
     }
 
     private static Button ConfigureTopButton(Button btn, string text, EventHandler onClick)
@@ -211,6 +282,7 @@ public sealed partial class MainForm : Form
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Import PFX…", Keys.Control | Keys.I, (_, _) => ImportPfx()));
         fileMenu.DropDownItems.Add(MakeMenuItem("&Export Compliance Report…", Keys.Control | Keys.E, (_, _) => ExportReport()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("Export &Diagnostics Bundle (.zip)…", Keys.Control | Keys.Shift | Keys.E, (_, _) => ExportDiagnosticsBundle()));
         fileMenu.DropDownItems.Add(MakeMenuItem("View Change Journal…", Keys.None, (_, _) => ShowChangeJournal()));
         fileMenu.DropDownItems.Add(MakeMenuItem("Export Change &Journal…", Keys.None, (_, _) => ExportChangeJournal()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -223,26 +295,35 @@ public sealed partial class MainForm : Form
 
         // View menu
         var viewMenu = new ToolStripMenuItem("&View");
-        viewMenu.DropDownItems.Add(MakeMenuItem("&Overview", Keys.Control | Keys.D0, (_, _) => _tabs.SelectedTab = _homeTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&1. IIS Bindings", Keys.Control | Keys.D1, (_, _) => _tabs.SelectedTab = _bindTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&2. Certificates", Keys.Control | Keys.D2, (_, _) => _tabs.SelectedTab = _certTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&3. What Windows Serves", Keys.Control | Keys.D3, (_, _) => _tabs.SelectedTab = _mapTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&4. Central Store", Keys.Control | Keys.D4, (_, _) => _tabs.SelectedTab = _ccsTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&5. Renewals", Keys.Control | Keys.D5, (_, _) => _tabs.SelectedTab = _renewalTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&6. Backups & Restore", Keys.Control | Keys.D6, (_, _) => _tabs.SelectedTab = _backupTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&7. Multi-Server", Keys.Control | Keys.D7, (_, _) => _tabs.SelectedTab = _farmTab));
-        viewMenu.DropDownItems.Add(MakeMenuItem("&8. HTTP Coverage", Keys.Control | Keys.D8, (_, _) => _tabs.SelectedTab = _coverageTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&Home", Keys.Control | Keys.D0, (_, _) => _tabs.SelectedTab = _homeTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&1. My websites", Keys.Control | Keys.D1, (_, _) => _tabs.SelectedTab = _bindTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&2. My certificates", Keys.Control | Keys.D2, (_, _) => _tabs.SelectedTab = _certTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&3. What visitors see (advanced)", Keys.Control | Keys.D3, (_, _) => _tabs.SelectedTab = _mapTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&4. Shared folder (advanced)", Keys.Control | Keys.D4, (_, _) => _tabs.SelectedTab = _ccsTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&5. Renew certificates", Keys.Control | Keys.D5, (_, _) => _tabs.SelectedTab = _renewalTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&6. Undo a change", Keys.Control | Keys.D6, (_, _) => _tabs.SelectedTab = _backupTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&7. Other servers (advanced)", Keys.Control | Keys.D7, (_, _) => _tabs.SelectedTab = _farmTab));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&8. Unsafe web addresses (advanced)", Keys.Control | Keys.D8, (_, _) => _tabs.SelectedTab = _coverageTab));
         viewMenu.DropDownItems.Add(new ToolStripSeparator());
         viewMenu.DropDownItems.Add(MakeMenuItem("Topology &Health Findings…", Keys.F8, (_, _) => ShowHealthFindings()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify TLS (&SNI) — All Bindings", Keys.None, (_, _) => VerifyTlsAll()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Verify &Selected Binding", Keys.None, (_, _) => VerifySelectedBinding()));
         viewMenu.DropDownItems.Add(MakeMenuItem("&Audit TLS Protocols & Ciphers (Selected)…", Keys.None, (_, _) => AuditSelectedBindingTls()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&Recommended Server Security Pack…", Keys.None, (_, _) => OpenServerSafetyPreset()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Check &External Reachability (DNS / Firewall)…", Keys.None, (_, _) => OpenExternalReachabilityCheck()));
         viewMenu.DropDownItems.Add(MakeMenuItem("&Harden TLS (SCHANNEL)…", Keys.None, (_, _) => OpenTlsHardening()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("&CIS IIS 10 Checklist…", Keys.None, (_, _) => OpenCisChecklist()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Check IIS Security &Patches…", Keys.None, (_, _) => OpenIisPatchCheck()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Automatic &Daily Audits…", Keys.None, (_, _) => OpenScheduledAuditDialog()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Toggle &Demo / Practice Mode", Keys.None, (_, _) => ToggleDemoMode()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Saved &Baseline && Drift…", Keys.None, (_, _) => OpenBaselineDrift()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Generate &CSR / Complete Certificate…", Keys.None, (_, _) => OpenCsrDialog()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Get Free Let's Encrypt / &ACME Certificate…", Keys.None, (_, _) => OpenAcmeDialog()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Create Self-Si&gned Certificate…", Keys.None, (_, _) => OpenCreateSelfSignedDialog()));
 
         // Help menu + About
         var helpMenu = new ToolStripMenuItem("&Help");
+        helpMenu.DropDownItems.Add(MakeMenuItem("&Fix a Problem (step by step)…", Keys.F2, (_, _) => OpenGuidedAssistant()));
         helpMenu.DropDownItems.Add(MakeMenuItem("Run System Readiness Check…", Keys.None, (_, _) => RunReadinessCheck()));
         helpMenu.DropDownItems.Add(new ToolStripSeparator());
         helpMenu.DropDownItems.Add(MakeMenuItem("&View Help", Keys.F1, (_, _) => ShowHelp(HelpTopicKey.Overview)));
@@ -263,13 +344,14 @@ public sealed partial class MainForm : Form
         workflowsSub.DropDownItems.Add(MakeMenuItem("Settings, Security && Passwords", Keys.None, (_, _) => ShowHelp(HelpTopicKey.SecurityAndSettings)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Change Journal && Audit Trail", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Journal)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("TLS Hardening (SCHANNEL)", Keys.None, (_, _) => ShowHelp(HelpTopicKey.TlsHardening)));
+        workflowsSub.DropDownItems.Add(MakeMenuItem("CIS IIS 10 Hardening Checklist", Keys.None, (_, _) => ShowHelp(HelpTopicKey.CisChecklist)));
         workflowsSub.DropDownItems.Add(MakeMenuItem("Baseline && Drift", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Baseline)));
         helpMenu.DropDownItems.Add(workflowsSub);
 
         helpMenu.DropDownItems.Add(MakeMenuItem("&Troubleshooting && Known Limitations", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Troubleshooting)));
         helpMenu.DropDownItems.Add(MakeMenuItem("&Keyboard Shortcuts && UI Tips", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Shortcuts)));
         helpMenu.DropDownItems.Add(new ToolStripSeparator());
-        helpMenu.DropDownItems.Add(MakeMenuItem("&About MICRON IIS SSL Manager…", Keys.None, (_, _) => ShowAbout()));
+        helpMenu.DropDownItems.Add(MakeMenuItem("&About MICRO-ISS-Manager…", Keys.None, (_, _) => ShowAbout()));
 
         menu.Items.AddRange([fileMenu, viewMenu, helpMenu]);
         return menu;
@@ -281,6 +363,161 @@ public sealed partial class MainForm : Form
         if (shortcut != Keys.None)
             item.ShortcutKeys = shortcut;
         return item;
+    }
+
+    private void OpenEasyCertificateWizard(BindingRecord? preselected = null)
+    {
+        if (!CanChangeBinding()) return;
+
+        using var dlg = new EasyCertificateWizardDialog(
+            _iis,
+            _tlsProbe,
+            _backup,
+            _bindingRows,
+            IsAdministrator(),
+            preselected,
+            _plainHttpRows);
+
+        if (dlg.ShowDialog(this) == DialogResult.OK && dlg.AnyChangeApplied)
+            RefreshData();
+    }
+
+    private void ToggleViewMode()
+    {
+        _easyMode = !_easyMode;
+        var updated = (_settings with { EasyMode = _easyMode }).Normalized();
+        var save = _settingsService.Save(updated);
+        if (save.Ok)
+            _settings = updated;
+        ApplyViewMode();
+        UpdateActionButtons();
+    }
+
+    private void ApplyViewMode()
+    {
+        _menuStrip.Visible = !_easyMode;
+        _import.Visible = !_easyMode;
+        _settingsBtn.Visible = !_easyMode;
+        _cisChecklistBtn.Visible = !_easyMode;
+        _easyWizardBtn.Visible = _easyMode;
+        _viewModeBtn.Text = _easyMode ? "IT Pro View" : "Simple View";
+
+        if (_sidebarCertItem is not null)
+            _sidebarCertItem.Visible = !_easyMode;
+
+        if (_sidebarAdvancedToggle is not null)
+        {
+            _sidebarAdvancedToggle.Visible = !_easyMode;
+            if (_sidebarAdvancedToggle is Button advBtn)
+                advBtn.Text = "  Show advanced tools \u25BE";
+        }
+
+        foreach (var item in _sidebarAdvancedItems)
+            item.Visible = false;
+
+        if (_easyMode && _tabs.SelectedTab is { } sel &&
+            (sel == _certTab || sel == _mapTab || sel == _coverageTab || sel == _ccsTab || sel == _farmTab))
+        {
+            _tabs.SelectedTab = _homeTab;
+        }
+
+        _bindTechnical.Visible = !_easyMode;
+        _renewalTechnical.Visible = !_easyMode;
+        if (_easyMode)
+        {
+            _bindTechnical.Checked = false;
+            _renewalTechnical.Checked = false;
+        }
+
+        UpdateBackupsLayoutVisibility();
+        UpdateRenewalsLayoutVisibility();
+    }
+
+    private void OpenGuidedAssistant()
+    {
+        using var dlg = new GuidedSslAssistantDialog(_bindingRows, _iisDiscoveryAvailable);
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        if (dlg.ChosenBinding is { } b)
+        {
+            _tabs.SelectedTab = _bindTab;
+            SelectRow(_bindings, (BindingRecord row) =>
+                string.Equals(row.SiteName, b.SiteName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(row.BindingInformation, b.BindingInformation, StringComparison.OrdinalIgnoreCase));
+        }
+
+        switch (dlg.ChosenAction)
+        {
+            case AssistantAction.AssignCertificate:
+                AssignSelected();
+                break;
+            case AssistantAction.VerifyLiveTls:
+                VerifySelectedBinding();
+                break;
+            case AssistantAction.AddHttpsBinding:
+                _tabs.SelectedTab = _bindTab;
+                AddBinding();
+                break;
+            case AssistantAction.OpenHttpCoverage:
+                _tabs.SelectedTab = _coverageTab;
+                break;
+            case AssistantAction.InspectCertificate:
+                InspectSelectedBindingCert();
+                break;
+            case AssistantAction.OpenRenewals:
+                _tabs.SelectedTab = _renewalTab;
+                break;
+            case AssistantAction.FixAllBrokenOrExpiring:
+                RunGuidedFixAll();
+                break;
+        }
+    }
+
+    private void RunGuidedFixAll()
+    {
+        if (!CanChangeBinding()) return;
+
+        var targets = _bindingRows
+            .Where(b => (b.SslFlags & 2) == 0 && (IisService.IsBindingCritical(b) || IisService.IsBindingWarning(b)))
+            .ToList();
+
+        if (targets.Count == 0)
+        {
+            if (_bindingRows.Any(b => (b.SslFlags & 2) != 0 && (IisService.IsBindingCritical(b) || IisService.IsBindingWarning(b))))
+                _tabs.SelectedTab = _ccsTab;
+            else
+                Notify("All non-CCS websites look healthy! Opening Problems list if any warnings remain.", "No broken websites");
+            return;
+        }
+
+        if (!Confirm("Fix all broken or expiring websites",
+                $"MICRO found {targets.Count} website(s) that need a certificate update:\n\n" +
+                string.Join("\n", targets.Select(t => $"  • {t.SiteName} ({t.DisplayHost}) — {PlainCertificateStatus(t.CertificateStatus)}")) +
+                "\n\nWe will guide you through attaching a valid certificate step by step (and save a backup before every change). Start now?"))
+        {
+            return;
+        }
+
+        var anyApplied = false;
+        foreach (var target in targets)
+        {
+            using var wizard = new EasyCertificateWizardDialog(
+                _iis,
+                _tlsProbe,
+                _backup,
+                _bindingRows,
+                IsAdministrator(),
+                target);
+
+            if (wizard.ShowDialog(this) == DialogResult.OK && wizard.AnyChangeApplied)
+                anyApplied = true;
+            else
+                break;
+        }
+
+        if (anyApplied)
+            RefreshData();
     }
 
     private void ShowHelp(HelpTopicKey initialTopic = HelpTopicKey.Overview)
@@ -299,6 +536,7 @@ public sealed partial class MainForm : Form
     {
         base.OnShown(e);
         RefreshData();
+        _ = RefreshIisPatchFeedAsync();
     }
 
     private void AttachContextMenus()
@@ -307,6 +545,8 @@ public sealed partial class MainForm : Form
         bindMenu.Items.Add("Verify TLS (selected binding)", null, (_, _) => VerifySelectedBinding());
         bindMenu.Items.Add("Audit TLS Protocols & Ciphers…", null, (_, _) => AuditSelectedBindingTls());
         bindMenu.Items.Add("Assign Certificate…", null, (_, _) => AssignSelected());
+        bindMenu.Items.Add("Add Binding…", null, (_, _) => AddBinding());
+        bindMenu.Items.Add("Remove Binding…", null, (_, _) => RemoveSelectedBinding());
         bindMenu.Items.Add("Generate CSR for Host…", null, (_, _) => OpenCsrDialog(SelectedBinding()?.HostName ?? ""));
         bindMenu.Items.Add("Certificate Details…", null, (_, _) => InspectSelectedBindingCert());
         bindMenu.Items.Add("Convert SSL Mode (SNI / CCS)…", null, (_, _) => ConvertSelectedSslMode());
@@ -365,11 +605,13 @@ public sealed partial class MainForm : Form
         UpdateDashboard();
 
         _refresh.Enabled = !_refreshing && !_ccsBusy && !_siteMigrationBusy;
+        _easyWizardBtn.Enabled = canMutate;
         _import.Enabled = canMutate;
-        _assign.Enabled = canMutate;
+        _assignFromTab.Enabled = canMutate;
         _verify.Enabled = !_probing;
-        _verifySelected.Enabled = !_probing;
         _convertSslMode.Enabled = canMutate;
+        _addBinding.Enabled = canMutate;
+        _removeBinding.Enabled = canMutate;
         _restartSite.Enabled = canMutate;
         _removeUnusedCert.Enabled = canMutate;
         _syncHttpSys.Enabled = canMutate;
@@ -389,7 +631,430 @@ public sealed partial class MainForm : Form
         _runAcme.Enabled = !_ccsBusy && !_rollingBack;
         _openCsrCerts.Enabled = canMutate;
         _auditProtocols.Enabled = !_probing;
+        _createSelfSignedCert.Enabled = !_rollingBack && !_siteMigrationBusy;
         _auditFarm.Enabled = !_farmBusy;
+        _fixFarmDrift.Enabled = !_farmBusy && _farmRows.Any(r => r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase));
+        _sidebarAdminBtn.Visible = !IsAdministrator();
+        UpdateFindingsButtonStyle();
+        UpdateSidebarBadges();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F) &&
+            _tabs.SelectedTab is { } active &&
+            _tabFilters.TryGetValue(active, out var filterBox))
+        {
+            filterBox.Focus();
+            filterBox.SelectAll();
+            return true;
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void RegisterTabFilters()
+    {
+        _tabFilters[_bindTab] = _bindFilter;
+        _tabFilters[_certTab] = _certFilter;
+        _tabFilters[_mapTab] = _mapFilter;
+        _tabFilters[_ccsTab] = _ccsFileFilter;
+        _tabFilters[_renewalTab] = _renewalFilter;
+        _tabFilters[_farmTab] = _farmFilter;
+        _tabFilters[_coverageTab] = _coverageFilter;
+    }
+
+    private Control BuildSidebar()
+    {
+        var sidebar = new Panel
+        {
+            Dock = DockStyle.Left,
+            Width = 260,
+            BackColor = GridHelper.SidebarBack
+        };
+
+        var rightBorder = new Panel
+        {
+            Dock = DockStyle.Right,
+            Width = 1,
+            BackColor = Color.FromArgb(226, 232, 240)
+        };
+
+        // Brand header at top
+        var brand = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 64,
+            Padding = new Padding(14, 12, 12, 8),
+            BackColor = GridHelper.SidebarBack
+        };
+        var brandTitle = new Label
+        {
+            Text = "MICRO-ISS-Manager",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(15, 23, 42)
+        };
+        var brandSub = new Label
+        {
+            Text = "Website certificate helper",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(210, 0),
+            AutoEllipsis = true,
+            Font = new Font("Segoe UI", 8.5f),
+            ForeColor = Color.FromArgb(100, 116, 139)
+        };
+        brand.Controls.Add(brandSub);
+        brand.Controls.Add(brandTitle);
+
+        // Footer card (Admin mode + Setup + Help)
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(10, 8, 10, 10),
+            BackColor = GridHelper.SidebarBack
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var isAdmin = IsAdministrator();
+        var modeCard = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 8),
+            Padding = new Padding(10, 8, 10, 8),
+            BackColor = isAdmin ? Color.FromArgb(236, 253, 245) : Color.FromArgb(255, 251, 235),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        var modeLabel = new Label
+        {
+            Text = isAdmin ? "Can make changes" : "Look only",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = isAdmin ? Color.FromArgb(22, 101, 52) : Color.FromArgb(146, 64, 14)
+        };
+        var modeDesc = new Label
+        {
+            Text = isAdmin
+                ? "A backup is saved before every change."
+                : "Restart as admin to make changes.",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(204, 0),
+            Font = new Font("Segoe UI", 8f),
+            ForeColor = Color.FromArgb(71, 85, 105),
+            Padding = new Padding(0, 2, 0, isAdmin ? 0 : 6)
+        };
+        _sidebarAdminBtn.Text = "Restart as admin";
+        _sidebarAdminBtn.Dock = DockStyle.Top;
+        _sidebarAdminBtn.Visible = !isAdmin;
+        GridHelper.StyleButton(_sidebarAdminBtn, minWidth: 120);
+        _sidebarAdminBtn.Click += (_, _) => RelaunchAsAdministrator();
+        modeCard.Controls.Add(_sidebarAdminBtn);
+        modeCard.Controls.Add(modeDesc);
+        modeCard.Controls.Add(modeLabel);
+
+        var footerLinks = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        footerLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        footerLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        footerLinks.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var setupBtn = new Button { Text = "Run a check", Name = "SidebarSetupButton" };
+        GridHelper.StyleButton(setupBtn, minWidth: 0);
+        setupBtn.AutoSize = false;
+        setupBtn.Height = 32;
+        setupBtn.Dock = DockStyle.Fill;
+        setupBtn.Padding = new Padding(4, 2, 4, 2);
+        setupBtn.Margin = new Padding(0, 0, 4, 0);
+        setupBtn.Click += (_, _) => RunReadinessCheck();
+
+        var helpBtn = new Button { Text = "Help (F1)", Name = "SidebarHelpButton" };
+        GridHelper.StyleButton(helpBtn, minWidth: 0);
+        helpBtn.AutoSize = false;
+        helpBtn.Height = 32;
+        helpBtn.Dock = DockStyle.Fill;
+        helpBtn.Padding = new Padding(4, 2, 4, 2);
+        helpBtn.Margin = new Padding(4, 0, 0, 0);
+        helpBtn.Click += (_, _) => ShowHelp(HelpTopicKey.Overview);
+
+        footerLinks.Controls.Add(setupBtn, 0, 0);
+        footerLinks.Controls.Add(helpBtn, 1, 0);
+
+        footer.Controls.Add(modeCard, 0, 0);
+        footer.Controls.Add(footerLinks, 0, 1);
+
+        // Scrollable nav list
+        var navScroll = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            Padding = new Padding(8, 4, 8, 8),
+            BackColor = GridHelper.SidebarBack
+        };
+        var navStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1
+        };
+        navStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+        void AddSection(string caption)
+        {
+            navStack.RowCount++;
+            navStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            navStack.Controls.Add(new Label
+            {
+                Text = caption,
+                UseMnemonic = false,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Margin = new Padding(8, 12, 4, 4)
+            }, 0, navStack.RowCount - 1);
+        }
+
+        Control AddNavItem(TabPage tab, string label, string iconGlyph)
+        {
+            var container = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 34,
+                Margin = new Padding(0, 1, 0, 0),
+                BackColor = Color.Transparent
+            };
+
+            var btn = new Button
+            {
+                Dock = DockStyle.Fill,
+                Text = $" {iconGlyph}  {label}",
+                TextAlign = ContentAlignment.MiddleLeft,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                BackColor = GridHelper.SidebarBack,
+                Cursor = Cursors.Hand,
+                Padding = new Padding(6, 0, 0, 0),
+                UseMnemonic = false
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 232, 240);
+            btn.Click += (_, _) =>
+            {
+                _tabs.SelectedTab = tab;
+                UpdateSidebarSelection();
+            };
+            _toolTip.SetToolTip(btn, tab.ToolTipText);
+
+            var badge = new Label
+            {
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                BackColor = Color.FromArgb(226, 232, 240),
+                Padding = new Padding(5, 1, 5, 1),
+                Visible = false,
+                Cursor = Cursors.Hand
+            };
+            badge.Click += (_, _) => _tabs.SelectedTab = tab;
+
+            container.Resize += (_, _) =>
+            {
+                badge.Location = new Point(
+                    Math.Max(0, container.Width - badge.Width - 10),
+                    (container.Height - badge.Height) / 2);
+            };
+            badge.SizeChanged += (_, _) =>
+            {
+                badge.Location = new Point(
+                    Math.Max(0, container.Width - badge.Width - 10),
+                    (container.Height - badge.Height) / 2);
+            };
+
+            container.Controls.Add(badge);
+            container.Controls.Add(btn);
+            badge.BringToFront();
+
+            _navButtons[tab] = btn;
+            _navBadges[tab] = badge;
+
+            navStack.RowCount++;
+            navStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            navStack.Controls.Add(container, 0, navStack.RowCount - 1);
+            return container;
+        }
+
+        AddNavItem(_homeTab, "Home", "\u2302");
+        AddSection("EVERYDAY TASKS");
+        AddNavItem(_bindTab, "My websites", "\u25C8");
+        _sidebarCertItem = AddNavItem(_certTab, "My certificates", "\u25C7");
+        AddNavItem(_renewalTab, "Expiring soon", "\u21BB");
+        AddNavItem(_backupTab, "Undo a change", "\u21BA");
+
+        // Advanced tools stay tucked away behind IT Pro View so a first-time user sees a calm menu.
+        var advancedToggle = new Button
+        {
+            Text = "  Show advanced tools \u25BE",
+            TextAlign = ContentAlignment.MiddleLeft,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(71, 85, 105),
+            BackColor = GridHelper.SidebarBack,
+            Cursor = Cursors.Hand,
+            Height = 38,
+            Margin = new Padding(0, 8, 0, 2),
+            UseMnemonic = false,
+            Dock = DockStyle.Top
+        };
+        advancedToggle.FlatAppearance.BorderSize = 0;
+        advancedToggle.FlatAppearance.MouseOverBackColor = Color.FromArgb(226, 232, 240);
+        navStack.RowCount++;
+        navStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        navStack.Controls.Add(advancedToggle, 0, navStack.RowCount - 1);
+        _sidebarAdvancedToggle = advancedToggle;
+
+        var advancedItems = new List<Control>
+        {
+            AddNavItem(_mapTab, "Visitors see", "\u2699"),
+            AddNavItem(_coverageTab, "Unsafe addresses", "\u25CE"),
+            AddNavItem(_ccsTab, "Shared folder", "\u25A4"),
+            AddNavItem(_farmTab, "Other servers", "\u25EB")
+        };
+        _sidebarAdvancedItems = advancedItems;
+        foreach (var item in advancedItems)
+            item.Visible = false;
+        advancedToggle.Click += (_, _) =>
+        {
+            var show = !advancedItems[0].Visible;
+            foreach (var item in advancedItems)
+                item.Visible = show;
+            advancedToggle.Text = show ? "  Hide advanced tools \u25B4" : "  Show advanced tools \u25BE";
+        };
+
+        navScroll.Controls.Add(navStack);
+        sidebar.Controls.Add(navScroll);
+        sidebar.Controls.Add(footer);
+        sidebar.Controls.Add(brand);
+        sidebar.Controls.Add(rightBorder);
+        return sidebar;
+    }
+
+    private void UpdateSidebarSelection()
+    {
+        var active = _tabs.SelectedTab ?? _homeTab;
+        foreach (var (tab, btn) in _navButtons)
+        {
+            var isSelected = tab == active;
+            btn.BackColor = isSelected ? Color.FromArgb(219, 234, 254) : GridHelper.SidebarBack;
+            btn.ForeColor = isSelected ? GridHelper.PrimaryAccent : Color.FromArgb(30, 41, 59);
+            btn.Font = new Font("Segoe UI", 9.5f, isSelected ? FontStyle.Bold : FontStyle.Regular);
+        }
+    }
+
+    private void UpdateSidebarBadges()
+    {
+        if (!_hasCompletedDiscovery)
+            return;
+
+        SetNavBadge(_bindTab, _iisDiscoveryAvailable ? _bindingRows.Count.ToString() : "", neutral: true);
+        SetNavBadge(_certTab, _certificateInventoryAvailable ? _certRows.Count.ToString() : "", neutral: true);
+
+        var httpSysIssues = _mappingRows.Count(SslMappingReconciler.IsIssue);
+        SetNavBadge(_mapTab, httpSysIssues > 0 ? $"{httpSysIssues}" : "", warn: httpSysIssues > 0);
+
+        var plainHttpIssues = _coverageRows.Count(r => r.Assessment == "No HTTPS" || r.Assessment == "Plain HTTP alongside HTTPS");
+        SetNavBadge(_coverageTab, plainHttpIssues > 0 ? $"{plainHttpIssues}" : "", warn: plainHttpIssues > 0);
+
+        var ccsText = _ccsLatest.Availability == CcsAvailability.Enabled ? "On"
+            : _ccsLatest.Availability == CcsAvailability.Disabled ? "Off" : "";
+        SetNavBadge(_ccsTab, ccsText, good: _ccsLatest.Availability == CcsAvailability.Enabled, neutral: _ccsLatest.Availability != CcsAvailability.Enabled);
+
+        var dueRenewals = _renewalRows.Count(r => r.SortRank is 0 or 1);
+        SetNavBadge(_renewalTab, dueRenewals > 0 ? $"{dueRenewals} due" : "", danger: _renewalRows.Any(r => r.SortRank == 0), warn: dueRenewals > 0);
+
+        var backupCount = _backupRows.Count + _ccsSnapshotRows.Count + _ccsFileBackupRows.Count;
+        SetNavBadge(_backupTab, backupCount > 0 ? backupCount.ToString() : "", neutral: true);
+    }
+
+    private void SetNavBadge(TabPage tab, string text, bool danger = false, bool warn = false, bool good = false, bool neutral = false)
+    {
+        if (!_navBadges.TryGetValue(tab, out var badge))
+            return;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            badge.Visible = false;
+            return;
+        }
+
+        badge.Text = text;
+        if (danger)
+        {
+            badge.BackColor = Color.FromArgb(254, 226, 226);
+            badge.ForeColor = Color.FromArgb(153, 27, 27);
+        }
+        else if (warn)
+        {
+            badge.BackColor = Color.FromArgb(254, 243, 199);
+            badge.ForeColor = Color.FromArgb(146, 64, 14);
+        }
+        else if (good)
+        {
+            badge.BackColor = Color.FromArgb(220, 252, 231);
+            badge.ForeColor = Color.FromArgb(22, 101, 52);
+        }
+        else
+        {
+            badge.BackColor = Color.FromArgb(226, 232, 240);
+            badge.ForeColor = Color.FromArgb(51, 65, 85);
+        }
+        badge.Visible = true;
+    }
+
+    private void UpdateFindingsButtonStyle()
+    {
+        var active = _detailedFindings.Where(f => !f.SuppressionActive).ToList();
+        var critical = active.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        var warning = active.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+
+        if (critical > 0)
+        {
+            GridHelper.StyleDangerButton(_healthFindings, minWidth: 112);
+            _healthFindings.Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        }
+        else if (warning > 0)
+        {
+            GridHelper.StyleButton(_healthFindings, minWidth: 108);
+            _healthFindings.BackColor = Color.FromArgb(255, 251, 235);
+            _healthFindings.ForeColor = Color.FromArgb(146, 64, 14);
+            _healthFindings.FlatAppearance.BorderColor = Color.FromArgb(252, 211, 77);
+            _healthFindings.Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold);
+        }
+        else
+        {
+            GridHelper.StyleButton(_healthFindings, minWidth: 102);
+            _healthFindings.Font = SystemFonts.DefaultFont;
+        }
     }
 
     private void ApplyResumeState()
@@ -405,6 +1070,7 @@ public sealed partial class MainForm : Form
             "renewals" => _renewalTab,
             "backups" => _backupTab,
             "multi-server" => _farmTab,
+            "http-coverage" => _coverageTab,
             _ => _homeTab
         };
 
@@ -481,7 +1147,7 @@ public sealed partial class MainForm : Form
         if (IsAdministrator()) return true;
         if (MessageBox.Show(
                 this,
-                "This operation requires Administrator privileges. Relaunch MICRON IIS SSL Manager as Administrator now?",
+                "This operation requires Administrator privileges. Relaunch MICRO-ISS-Manager as Administrator now?",
                 "Administrator required",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning) == DialogResult.Yes)
@@ -515,9 +1181,11 @@ public sealed partial class MainForm : Form
                 : _tabs.SelectedTab == _renewalTab ? "renewals"
                 : _tabs.SelectedTab == _backupTab ? "backups"
                 : _tabs.SelectedTab == _farmTab ? "multi-server"
+                : _tabs.SelectedTab == _coverageTab ? "http-coverage"
                 : "overview",
                 siteName,
-                bindingInformation);
+                bindingInformation,
+                _easyMode);
             var startInfo = new ProcessStartInfo(exe)
             {
                 UseShellExecute = true,
@@ -637,7 +1305,7 @@ public sealed partial class MainForm : Form
 
         _readinessBusy = true;
         UpdateActionButtons();
-        _status.Text = "Checking IIS, HTTP.sys, CCS, backup, and ACME handoff readiness…";
+        _status.Text = "Checking this computer's setup. Please wait…";
         try
         {
             var report = await Task.Run(() => _readinessCheck.Run(_settings));
@@ -655,14 +1323,14 @@ public sealed partial class MainForm : Form
                 $"{report.Summary} Folder write checks use temporary files that are deleted immediately.",
                 body);
             dialog.ShowDialog(this);
-            _status.Text = $"Readiness check complete: {report.Summary}";
+            _status.Text = $"Setup check finished: {report.Summary}";
         }
         catch (Exception ex)
         {
             if (!IsDisposed)
             {
                 Refuse($"The setup check could not complete: {ex.Message}", "System readiness check failed");
-                _status.Text = "System readiness check failed.";
+                _status.Text = "The setup check could not finish.";
             }
         }
         finally
@@ -690,6 +1358,34 @@ public sealed partial class MainForm : Form
         if (!dlg.Changed) return;
         _status.Text = "TLS settings changed. Restart IIS or Windows, then verify TLS.";
         RefreshHealthFindings();
+    }
+
+    private void OpenCisChecklist()
+    {
+        using var dlg = new CisBenchmarkDialog(IsAdministrator(), _settings.BackupFolder,
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok));
+        dlg.ShowDialog(this);
+
+        if (!dlg.Applied) return;
+        _status.Text = "CIS IIS 10 controls applied. Check the result text for any control that still does not match.";
+        RefreshHealthFindings();
+    }
+
+    private async Task RefreshIisPatchFeedAsync()
+    {
+        await _iisPatch.RefreshOnlineAsync();
+        if (IsDisposed) return;
+        RefreshHealthFindings();
+        UpdateDashboard();
+    }
+
+    private void OpenIisPatchCheck()
+    {
+        using var dlg = new IisPatchCheckDialog(_iisPatch, _iisPatch.Check());
+        dlg.ShowDialog(this);
+        RefreshHealthFindings();
+        UpdateDashboard();
     }
 
     private void OpenBaselineDrift()
@@ -731,17 +1427,7 @@ public sealed partial class MainForm : Form
 
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
-        var snapshot = new ReportExportService.SnapshotInput(
-            DateTime.Now,
-            Environment.MachineName,
-            _bindingRows,
-            _mappingRows,
-            _certRows,
-            _ccsLatest,
-            _ccsRows,
-            _ccsFileRows,
-            _renewalRows,
-            _detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList());
+        var snapshot = BuildSnapshotInput();
 
         try
         {
@@ -761,6 +1447,57 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private ReportExportService.SnapshotInput BuildSnapshotInput() =>
+        new(
+            DateTime.Now,
+            Environment.MachineName,
+            _bindingRows,
+            _mappingRows,
+            _certRows,
+            _ccsLatest,
+            _ccsRows,
+            _ccsFileRows,
+            _renewalRows,
+            _detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList());
+
+    private async void ExportDiagnosticsBundle()
+    {
+        using var dlg = new SaveFileDialog
+        {
+            Title = "Export compliance & diagnostics bundle (.zip)",
+            Filter = "ZIP Archive (*.zip)|*.zip",
+            FileName = $"MICRO-ISS-Diagnostics-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+        };
+
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var snapshot = BuildSnapshotInput();
+        var warnings = _settingsLoadWarning.Length > 0 ? new[] { _settingsLoadWarning } : Array.Empty<string>();
+        _status.Text = "Packaging diagnostics bundle…";
+
+        var result = await Task.Run(() =>
+            DiagnosticsBundleService.Export(dlg.FileName, snapshot, _settings, extraWarnings: warnings));
+
+        if (IsDisposed) return;
+
+        if (!result.Ok)
+        {
+            _status.Text = "Diagnostics bundle export failed.";
+            MessageBox.Show(this, result.Error, "Bundle export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        _status.Text = $"Diagnostics bundle saved: {result.ZipPath}";
+        var warnNote = result.Warnings.Count > 0
+            ? $"{Environment.NewLine}{Environment.NewLine}Notes:{Environment.NewLine}" + string.Join(Environment.NewLine, result.Warnings)
+            : "";
+
+        Notify(
+            $"Exported {result.IncludedFiles.Count} files to:\n{result.ZipPath}\n\n" +
+            $"Contents: {string.Join(", ", result.IncludedFiles)}" + warnNote,
+            "Diagnostics bundle exported");
+    }
+
     private void OpenSettings()
     {
         using var dlg = new SettingsDialog(_settings);
@@ -771,7 +1508,7 @@ public sealed partial class MainForm : Form
             !Confirm(
                 "Preserve and replace unreadable settings?",
                 $"{_settingsLoadWarning}{Environment.NewLine}{Environment.NewLine}" +
-                "Saving will preserve a copy of the unreadable file before replacing it. If MICRON cannot preserve it, the save will be refused. Continue?"))
+                "Saving will preserve a copy of the unreadable file before replacing it. If MICRO-ISS-Manager cannot preserve it, the save will be refused. Continue?"))
         {
             return;
         }
@@ -788,9 +1525,118 @@ public sealed partial class MainForm : Form
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
         _renewalRuns = new RenewalRunService(backupService: _backup);
-        _backupLabel.Text = $"Backups folder: {_backup.BackupFolder}";
-        _handoffCaption.Text = $"Handoff folder PFX files: {_settings.HandoffFolder}";
+        _backupLabel.Text = $"Saved changes folder: {_backup.BackupFolder}";
+        _handoffCaption.Text = $"New certificate files folder: {_settings.HandoffFolder}";
         _farmServersBox.Text = string.IsNullOrWhiteSpace(_settings.RemoteServers) ? Environment.MachineName : _settings.RemoteServers;
+        ConfigureHandoffWatcher();
         RefreshData();
+    }
+
+    private void ConfigureHandoffWatcher()
+    {
+        _handoffDebounce.Stop();
+        _handoffWatcher?.Dispose();
+        _handoffWatcher = null;
+
+        var folder = _settings.HandoffFolder;
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+            return;
+
+        try
+        {
+            var watcher = new FileSystemWatcher(folder)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime,
+                EnableRaisingEvents = true
+            };
+            void Queue(object? _, FileSystemEventArgs args)
+            {
+                var ext = Path.GetExtension(args.Name ?? "");
+                if (!ext.Equals(".pfx", StringComparison.OrdinalIgnoreCase) &&
+                    !ext.Equals(".p12", StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(() =>
+                {
+                    if (IsDisposed) return;
+                    _pendingHandoffNotice = Path.GetFileName(args.Name ?? "new certificate");
+                    _handoffDebounce.Stop();
+                    _handoffDebounce.Start();
+                });
+            }
+            watcher.Created += Queue;
+            watcher.Changed += Queue;
+            watcher.Renamed += Queue;
+            _handoffWatcher = watcher;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Watching the folder is convenience-only; manual F5 refresh always reads it.
+        }
+    }
+
+    private void OnHandoffWatcherTick()
+    {
+        _handoffDebounce.Stop();
+        if (IsDisposed || _refreshing || _ccsBusy)
+            return;
+
+        var inventory = _renewalHandoff.Read(_settings.HandoffFolder);
+        _handoffInventory = inventory;
+        GridHelper.Bind(_handoffGrid, inventory.Files);
+        _handoffCaption.Text = inventory.FolderExists
+            ? $"New certificate files folder ({inventory.Folder}): {inventory.Files.Count} file(s), {inventory.Files.Count(f => f.Usable)} ready to use"
+            : inventory.Error;
+        UpdateRenewalPosture();
+        UpdateActionButtons();
+
+        if (!string.IsNullOrWhiteSpace(_pendingHandoffNotice))
+        {
+            _status.Text = $"New certificate file detected ({_pendingHandoffNotice}). Open 'Expiring soon' to review and apply it.";
+            _pendingHandoffNotice = "";
+        }
+    }
+
+    private void OpenScheduledAuditDialog()
+    {
+        using var dlg = new ScheduledAuditDialog(IsAdministrator());
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenServerSafetyPreset()
+    {
+        using var dlg = new ServerSafetyPresetDialog(
+            IsAdministrator(),
+            _settings.BackupFolder,
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok));
+        dlg.ShowDialog(this);
+        if (dlg.Changed)
+            RefreshData();
+    }
+
+    private void OpenExternalReachabilityCheck()
+    {
+        using var dlg = new ExternalReachabilityDialog(_bindingRows, SelectedBinding());
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenAcmeDialog(BindingRecord? preselected = null)
+    {
+        using var dlg = new AcmeCertificateDialog(
+            _iis,
+            _tlsProbe,
+            _backup,
+            _bindingRows,
+            _plainHttpRows,
+            IsAdministrator(),
+            (action, target, detail, ok, verification) =>
+                ChangeJournalService.Record(action, target, detail, verification, ok),
+            preselected ?? SelectedBinding());
+        dlg.ShowDialog(this);
+        if (dlg.AnyChangeApplied)
+            RefreshData();
     }
 }

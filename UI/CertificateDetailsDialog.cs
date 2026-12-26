@@ -20,6 +20,38 @@ public sealed class CertificateDetailsDialog : Form
 
         var reportText = FormatReport(details);
 
+        var summaryPanel = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(14, 12, 14, 12),
+            BackColor = details.Warnings.Count > 0 ? Color.FromArgb(255, 251, 235) : Color.FromArgb(236, 253, 245),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        var summaryHeading = new Label
+        {
+            Text = details.Warnings.Count > 0
+                ? $"Heads up — {details.Warnings.Count} thing(s) to check on this certificate"
+                : "Looks good — this certificate is valid and has its private key",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+            ForeColor = details.Warnings.Count > 0 ? Color.FromArgb(146, 64, 14) : Color.FromArgb(22, 101, 52),
+            Padding = new Padding(0, 0, 0, 4)
+        };
+        var summaryBody = new Label
+        {
+            Text = BuildPlainSummary(details),
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(800, 0),
+            Font = new Font("Segoe UI", 9.5f),
+            ForeColor = Color.FromArgb(51, 65, 85)
+        };
+        summaryPanel.Controls.Add(summaryBody);
+        summaryPanel.Controls.Add(summaryHeading);
+
         var box = new TextBox
         {
             Dock = DockStyle.Fill,
@@ -31,6 +63,20 @@ public sealed class CertificateDetailsDialog : Form
             BackColor = SystemColors.Window,
             Text = reportText
         };
+
+        var toggleTech = new Button
+        {
+            Text = "Hide technical details \u25B4",
+            AutoSize = true,
+            Margin = new Padding(0, 4, 0, 4)
+        };
+        GridHelper.StyleButton(toggleTech, minWidth: 185);
+        toggleTech.Click += (_, _) =>
+        {
+            box.Visible = !box.Visible;
+            toggleTech.Text = box.Visible ? "Hide technical details \u25B4" : "Show technical details \u25BE";
+        };
+        var toggleBar = GridHelper.CreateActionFlowBar(DockStyle.Top, FlowDirection.LeftToRight, toggleTech);
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         var copy = new Button { Text = "Copy summary" };
@@ -62,6 +108,8 @@ public sealed class CertificateDetailsDialog : Form
                     append.AppendLine($"  {line}");
 
                 box.Text = reportText + append.ToString();
+                box.Visible = true;
+                toggleTech.Text = "Hide technical details \u25B4";
                 box.SelectionStart = box.TextLength;
                 box.ScrollToCaret();
                 revocationBtn.Text = revokedOrFailed ? "Revocation Check: Issue/Offline" : "Online Revocation: OK";
@@ -83,8 +131,27 @@ public sealed class CertificateDetailsDialog : Form
         var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn);
 
         Controls.Add(box);
+        Controls.Add(toggleBar);
+        Controls.Add(summaryPanel);
         Controls.Add(bar);
         CancelButton = close;
+    }
+
+    private static string BuildPlainSummary(CertificateDetails d)
+    {
+        var domains = d.DnsNames.Count == 0
+            ? d.Subject
+            : string.Join(", ", d.DnsNames.Take(5)) + (d.DnsNames.Count > 5 ? $" (+{d.DnsNames.Count - 5} more)" : "");
+        var lines = new List<string>
+        {
+            $"Web address(es): {domains}",
+            $"Issued by: {d.Issuer}",
+            $"Good until: {d.ValidTo}",
+            $"Can website use it: {(d.HasPrivateKey.StartsWith("Yes", StringComparison.OrdinalIgnoreCase) ? "Yes (secret key present)" : "No — missing private key")}"
+        };
+        if (d.Warnings.Count > 0)
+            lines.Add($"Note: {string.Join(" ", d.Warnings)}");
+        return string.Join(Environment.NewLine, lines);
     }
 
     private static string FormatReport(CertificateDetails d)

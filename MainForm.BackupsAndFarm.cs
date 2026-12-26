@@ -18,73 +18,121 @@ public sealed partial class MainForm
     private readonly Label _backupLabel = new();
     private readonly Label _farmState = new();
     private readonly Button _restore = new();
-    private readonly Button _pruneBackups = new();
-    private readonly Button _openBackupFolder = new();
+    private readonly ToolStripMenuItem _pruneBackups = new();
+    private readonly ToolStripMenuItem _openBackupFolder = new();
     private readonly Button _restoreCcsSnapshot = new();
     private readonly Button _restoreCcsFile = new();
     private readonly Button _auditFarm = new();
-    private readonly Button _exportFarmCsv = new();
+    private readonly Button _fixFarmDrift = new();
+    private readonly ToolStripMenuItem _exportFarmCsv = new();
+    private TableLayoutPanel? _backupLayout;
+    private Control? _ccsSnapBar;
+    private Control? _ccsFileBar;
 
     private void BuildBackupsTab()
     {
         _backupTab.Padding = new Padding(4);
-        _backupLabel.Text = $"Backups folder: {_backup.BackupFolder}";
-        _restore.Text = "Restore selected binding"; _restore.Click += (_, _) => RollBackSelected();
-        _pruneBackups.Text = "Prune old backups…"; _pruneBackups.Click += (_, _) => PruneOldBackups();
-        _openBackupFolder.Text = "Open folder"; _openBackupFolder.Click += (_, _) => OpenFolderInExplorer(_backup.BackupFolder, "Backup folder");
-        var backupBar = GridHelper.CreateCaptionActionBar(_backupLabel, DockStyle.Top, shaded: true, _restore, _pruneBackups, _openBackupFolder);
+        _backupLabel.Text = $"Saved changes are kept here: {_backup.BackupFolder}";
+        _restore.Text = "Put this change back…"; _restore.Click += (_, _) => RollBackSelected();
+        _pruneBackups.Text = "Delete very old saved changes…"; _pruneBackups.Click += (_, _) => PruneOldBackups();
+        _openBackupFolder.Text = "Open backup folder"; _openBackupFolder.Click += (_, _) => OpenFolderInExplorer(_backup.BackupFolder, "Backup folder");
+        var backupExportBtn = new Button { Text = "Export CSV…" }; backupExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_backups, this, $"Saved-Changes-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        var backupMoreBtn = CreateMoreToolsButton(_pruneBackups, _openBackupFolder);
+        var backupBar = GridHelper.CreateCaptionActionBar(_backupLabel, DockStyle.Top, shaded: true, _restore, backupExportBtn, backupMoreBtn);
+        _toolTip.SetToolTip(_restore, "Puts the selected website or address back the way it was before the change");
+        _toolTip.SetToolTip(backupMoreBtn, "More options for saved changes");
+        _backupTechnical.CheckedChanged += (_, _) => ApplyBackupColumns();
 
         GridHelper.Configure(_backups);
         GridHelper.Configure(_ccsSnapshots);
         GridHelper.Configure(_ccsFileBackups);
+        _backups.CellFormatting += FormatAdvancedCell;
+        _ccsSnapshots.CellFormatting += FormatAdvancedCell;
+        _ccsFileBackups.CellFormatting += FormatAdvancedCell;
+        GridHelper.AttachEmptyState(_backups, () =>
+            "No website changes are saved yet.\n\nMICRO saves a change here before it changes a certificate or adds or removes a website address.");
+        GridHelper.AttachEmptyState(_ccsSnapshots, () =>
+            "No shared folder settings are saved yet.");
+        GridHelper.AttachEmptyState(_ccsFileBackups, () =>
+            "No shared folder file changes are saved yet.");
         GridHelper.AttachRowTone<BindingBackupRecord>(_backups, b => b.Restorable.StartsWith("Ready", StringComparison.Ordinal) ? RowTone.Good : RowTone.Warn);
         GridHelper.AttachRowTone<CcsFileBackupRecord>(_ccsFileBackups, b => b.Restorable.StartsWith("Ready", StringComparison.Ordinal) ? RowTone.Good : RowTone.Bad);
 
-        var ccsSnapCaption = new Label { Text = "CCS configuration snapshots: saved before enable, reconfigure, disable, or clear" };
-        _restoreCcsSnapshot.Text = "Restore CCS settings…"; _restoreCcsSnapshot.Click += (_, _) => RestoreCcsSnapshot();
-        var ccsSnapBar = GridHelper.CreateCaptionActionBar(ccsSnapCaption, DockStyle.Fill, shaded: false, _restoreCcsSnapshot);
+        var ccsSnapCaption = new Label { Text = "Shared folder settings: saved before a change" };
+        _restoreCcsSnapshot.Text = "Put these settings back…"; _restoreCcsSnapshot.Click += (_, _) => RestoreCcsSnapshot();
+        _ccsSnapBar = GridHelper.CreateCaptionActionBar(ccsSnapCaption, DockStyle.Fill, shaded: false, _restoreCcsSnapshot);
 
-        var ccsFileCaption = new Label { Text = "CCS store file backups: imports, rotations, renames, and orphan removals (restorable)" };
-        _restoreCcsFile.Text = "Restore selected store file"; _restoreCcsFile.Click += (_, _) => RestoreCcsFileBackup();
-        var ccsFileBar = GridHelper.CreateCaptionActionBar(ccsFileCaption, DockStyle.Fill, shaded: false, _restoreCcsFile);
+        var ccsFileCaption = new Label { Text = "Shared folder files: saved before a file was added, renamed, or removed" };
+        _restoreCcsFile.Text = "Put this file back…"; _restoreCcsFile.Click += (_, _) => RestoreCcsFileBackup();
+        _ccsFileBar = GridHelper.CreateCaptionActionBar(ccsFileCaption, DockStyle.Fill, shaded: false, _restoreCcsFile);
 
-        var backupLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));
-        backupLayout.Controls.Add(new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(8, 4, 8, 4), Text = "Binding assignment backups: one binding each, restorable" }, 0, 0);
-        backupLayout.Controls.Add(_backups, 0, 1);
-        backupLayout.Controls.Add(ccsSnapBar, 0, 2);
-        backupLayout.Controls.Add(_ccsSnapshots, 0, 3);
-        backupLayout.Controls.Add(ccsFileBar, 0, 4);
-        backupLayout.Controls.Add(_ccsFileBackups, 0, 5);
-        _backupTab.Controls.Add(backupLayout);
+        _backupLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _backupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 36));
+        _backupLayout.Controls.Add(new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(8, 4, 8, 4), Text = "Website changes: saved before a certificate or address change. Pick one and click 'Put this change back…'." }, 0, 0);
+        _backupLayout.Controls.Add(_backups, 0, 1);
+        _backupLayout.Controls.Add(_ccsSnapBar, 0, 2);
+        _backupLayout.Controls.Add(_ccsSnapshots, 0, 3);
+        _backupLayout.Controls.Add(_ccsFileBar, 0, 4);
+        _backupLayout.Controls.Add(_ccsFileBackups, 0, 5);
+        var backupHeader = GridHelper.CreatePageHeader(
+            "Undo a change",
+            "Every change MICRO makes is saved here first. Pick a saved change and click 'Put this change back…'.",
+            _backupTechnical);
+        _backupTab.Controls.Add(_backupLayout);
         _backupTab.Controls.Add(backupBar);
+        _backupTab.Controls.Add(backupHeader);
+        GridHelper.StylePrimaryButton(_restore, minWidth: 165);
+        UpdateBackupsLayoutVisibility();
+    }
+
+    private void UpdateBackupsLayoutVisibility()
+    {
+        if (_backupLayout is null) return;
+        var showCcsBackups = !_easyMode || _ccsSnapshotRows.Count > 0 || _ccsFileBackupRows.Count > 0;
+        if (_ccsSnapBar is not null) _ccsSnapBar.Visible = showCcsBackups;
+        _ccsSnapshots.Visible = showCcsBackups;
+        if (_ccsFileBar is not null) _ccsFileBar.Visible = showCcsBackups;
+        _ccsFileBackups.Visible = showCcsBackups;
+        _backupTechnical.Visible = !_easyMode;
+
+        _backupLayout.RowStyles[1].Height = showCcsBackups ? 36 : 100;
+        _backupLayout.RowStyles[3].Height = showCcsBackups ? 28 : 0;
+        _backupLayout.RowStyles[5].Height = showCcsBackups ? 36 : 0;
     }
 
     private void BuildFarmTab()
     {
         _farmTab.Padding = new Padding(4);
-        _farmState.Text = "Enter comma-separated server names (local machine audited without WinRM; remote hosts via WinRM PowerShell) and click Audit Farm.";
+        _farmState.Text = "Type server names separated by commas, then click 'Check servers now'.";
         var farmBanner = GridHelper.CreateBanner(_farmState);
         _farmServersBox.Text = string.IsNullOrWhiteSpace(_settings.RemoteServers) ? Environment.MachineName : _settings.RemoteServers;
-        _auditFarm.Text = "Audit Farm"; _auditFarm.Click += (_, _) => RunFarmAudit();
-        _exportFarmCsv.Text = "Export Farm CSV…"; _exportFarmCsv.Click += (_, _) => ExportFarmCsv();
-        var farmSaveBtn = new Button { Text = "Save servers" }; farmSaveBtn.Click += (_, _) => SaveFarmServers();
+        _auditFarm.Text = "Check servers now"; _auditFarm.Click += (_, _) => RunFarmAudit();
+        _fixFarmDrift.Text = "Fix drift across servers…"; _fixFarmDrift.Click += (_, _) => FixFarmDrift();
+        _exportFarmCsv.Text = "Save list to a file…"; _exportFarmCsv.Click += (_, _) => ExportFarmCsv();
+        var farmSaveItem = new ToolStripMenuItem("Save server list"); farmSaveItem.Click += (_, _) => SaveFarmServers();
+        var farmMoreBtn = CreateMoreToolsButton(farmSaveItem, _exportFarmCsv);
         var farmServerBar = GridHelper.CreateActionFlowBar(
             DockStyle.Top,
             FlowDirection.LeftToRight,
-            new Label { Text = "Farm servers:", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
+            new Label { Text = "Server names:", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
             _farmServersBox,
             _auditFarm,
-            farmSaveBtn,
-            _exportFarmCsv);
-        var farmFilterBar = GridHelper.CreateFilterBar("Filter web-farm inventory by server, site, host, thumbprint, status, or drift…", out _farmFilter);
+            _fixFarmDrift,
+            farmMoreBtn);
+        var farmFilterBar = GridHelper.CreateFilterBar("Search by server, website, web address, or result…", out _farmFilter, _farmTechnical);
         _farmFilter.TextChanged += (_, _) => ApplyFarmFilter();
+        _farmTechnical.CheckedChanged += (_, _) => ApplyFarmFilter();
         GridHelper.Configure(_farmGrid);
+        _farmGrid.CellFormatting += FormatAdvancedCell;
+        GridHelper.AttachEmptyState(_farmGrid, () =>
+            string.IsNullOrWhiteSpace(_farmFilter.Text)
+                ? "Type one or more server names above (for example: localhost, web02), then click 'Check servers now' to compare certificates across servers."
+                : "No rows match your search.\n\nClick 'Clear' or press Esc to show all rows.");
         GridHelper.AttachRowTone<FarmBindingRow>(_farmGrid, r =>
             r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase) ||
             r.CertificateStatus.Contains("Expired", StringComparison.OrdinalIgnoreCase) ||
@@ -94,10 +142,19 @@ public sealed partial class MainForm
                   r.CertificateStatus.Contains("Expires within", StringComparison.OrdinalIgnoreCase)
                     ? RowTone.Warn
                     : RowTone.Good);
+        var farmHeader = GridHelper.CreatePageHeader(
+            "Other servers (advanced)",
+            "Compare certificates with other web servers. Type server names, then click 'Check servers now'.");
         _farmTab.Controls.Add(_farmGrid);
         _farmTab.Controls.Add(farmFilterBar);
         _farmTab.Controls.Add(farmServerBar);
         _farmTab.Controls.Add(farmBanner);
+        _farmTab.Controls.Add(farmHeader);
+        GridHelper.StylePrimaryButton(_auditFarm, minWidth: 160);
+        GridHelper.StyleButton(_fixFarmDrift, minWidth: 180);
+        _toolTip.SetToolTip(_auditFarm, "Reads the website certificates on each server and compares them");
+        _toolTip.SetToolTip(_fixFarmDrift, "Aligns mismatched certificates across CCS or farm IIS servers");
+        _toolTip.SetToolTip(farmMoreBtn, "More options for the server list");
     }
 
     private async void RollBackSelected()
@@ -106,21 +163,46 @@ public sealed partial class MainForm
 
         if (_backups.CurrentRow?.DataBoundItem is not BindingBackupRecord backup)
         {
-            Notify("Select a binding backup record first.", "Nothing selected");
+            Notify("Pick a saved change in the list first.", "Nothing selected");
             return;
         }
 
-        var preview =
-            "Roll back one binding only:\r\n\r\n" +
-            $"Website: {backup.SiteName} (#{backup.SiteId})\r\n" +
-            $"Binding: {backup.BindingInformation}\r\n" +
-            $"SSL flags recorded: {backup.SslFlags}\r\n\r\n" +
-            $"Previous certificate: {backup.PreviousCertificate}\r\n" +
-            $"HTTP.sys mapping: {backup.MappingDisplay}\r\n" +
-            $"Backup health: {backup.Restorable}\r\n\r\n" +
-            "No other site, binding, or applicationHost.config section is changed. Continue?";
+        if (backup.Restorable.StartsWith("Nothing to restore", StringComparison.Ordinal))
+        {
+            Notify(
+                $"{PlainUndoState(backup.Restorable)}.\r\n\r\n" +
+                $"Website: {backup.SiteName} (#{backup.SiteId})\r\n" +
+                $"Web address: {backup.BindingInformation}\r\n" +
+                $"What changed: {PlainBackupAction(backup.ActionDisplay)}\r\n\r\n" +
+                "This record is kept as a history note. Click 'Check again' to see the current state.",
+                "Nothing to undo");
+            return;
+        }
 
-        if (!Confirm("Roll back this binding", preview))
+        var effect = backup.Action switch
+        {
+            BindingBackupActions.CreateBinding =>
+                "This record was taken before the binding was added. Restoring removes that binding again.",
+            BindingBackupActions.RemoveBinding =>
+                "This record was taken before the binding was removed. Restoring adds the binding back and " +
+                "attaches its certificate when the certificate is still in the store.",
+            _ =>
+                "This record was taken before a certificate was assigned. Restoring puts the previous certificate back."
+        };
+
+        var preview =
+            "Put back one website change:\r\n\r\n" +
+            $"Website: {backup.SiteName} (#{backup.SiteId})\r\n" +
+            $"Web address: {backup.BindingInformation}\r\n" +
+            $"What changed: {PlainBackupAction(backup.ActionDisplay)}\r\n" +
+            $"Secure mode flags: {backup.SslFlags}\r\n\r\n" +
+            $"Certificate before: {backup.PreviousCertificate}\r\n" +
+            $"Windows entry before: {backup.MappingDisplay}\r\n" +
+            $"Can undo: {PlainUndoState(backup.Restorable)}\r\n\r\n" +
+            $"{effect}\r\n\r\n" +
+            "No other website or setting is changed. Continue?";
+
+        if (!Confirm("Put this change back", preview))
             return;
 
         _rollingBack = true;
@@ -128,22 +210,23 @@ public sealed partial class MainForm
 
         try
         {
-            _status.Text = $"Rolling back {backup.SiteName} {backup.BindingInformation}…";
+            _status.Text = $"Restoring {backup.SiteName} {backup.BindingInformation}…";
             var report = await Task.Run(() => _rollback.Restore(backup));
             if (IsDisposed) return;
 
             MessageBox.Show(
                 this,
                 report.Summary + Environment.NewLine + Environment.NewLine + report.Describe(),
-                report.Succeeded ? "Rollback complete" : "Rollback incomplete",
+                report.Succeeded ? "Change put back" : "Change not fully put back",
                 MessageBoxButtons.OK,
                 report.Succeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
 
-            _status.Text = "Rollback: " + string.Join("; ", report.Steps.Select(s => $"{s.Target} {s.Status}")) +
-                           ". Verify with Refresh IIS and Verify TLS (SNI).";
+            _status.Text = "Put back: " + string.Join("; ", report.Steps.Select(s => $"{s.Target} {s.Status}")) +
+                           ". Then click 'Check again' and 'Test websites now'.";
 
+            var isBindingEdit = backup.Action is BindingBackupActions.CreateBinding or BindingBackupActions.RemoveBinding;
             ChangeJournalService.Record(
-                "Binding rollback",
+                isBindingEdit ? "Binding restore" : "Binding rollback",
                 $"{backup.SiteName} ({backup.BindingInformation})",
                 report.Summary,
                 string.Join("; ", report.Steps.Select(s => $"{s.Target} {s.Status}")),
@@ -154,8 +237,8 @@ public sealed partial class MainForm
         catch (Exception ex)
         {
             if (IsDisposed) return;
-            MessageBox.Show(this, ex.Message, "Rollback failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            _status.Text = "Rollback failed.";
+            MessageBox.Show(this, ex.Message, "Could not put the change back", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "Could not put the change back.";
         }
         finally
         {
@@ -169,19 +252,19 @@ public sealed partial class MainForm
         if (!CanChangeBinding()) return;
         if (_settings.BackupRetentionDays <= 0)
         {
-            Notify("Backup retention is set to 0 (keep forever). Change it in Settings… to enable pruning.", "Retention disabled");
+            Notify("MICRO keeps all saved changes because the keep-for setting is 0 days. Change it in Settings… to allow deleting old changes.", "Keep forever is on");
             return;
         }
 
-        if (!Confirm("Prune old backups",
-                $"Delete backup records older than {_settings.BackupRetentionDays} day(s) while keeping at least {_settings.BackupKeepMinPerTarget} newest record(s) per binding/file?"))
+        if (!Confirm("Delete very old saved changes",
+                $"Delete saved changes older than {_settings.BackupRetentionDays} day(s), while keeping at least {_settings.BackupKeepMinPerTarget} newest change(s) for each website or file?"))
             return;
 
-        _status.Text = "Pruning old backup records…";
+        _status.Text = "Deleting very old saved changes…";
         var res = await Task.Run(() => _backup.PruneOldBackups(_settings.BackupRetentionDays, _settings.BackupKeepMinPerTarget));
         if (IsDisposed) return;
 
-        Notify($"Removed {res.RemovedRecords} old backup record(s) ({res.RemovedFiles} file(s), {res.FreedBytes / 1024.0:0.0} KB freed).", "Prune complete");
+        Notify($"Removed {res.RemovedRecords} old saved change(s) ({res.RemovedFiles} file(s), {res.FreedBytes / 1024.0:0.0} KB freed).", "Old changes deleted");
         RefreshData();
     }
 
@@ -190,7 +273,7 @@ public sealed partial class MainForm
         if (!CanChangeCcs()) return;
         if (_ccsSnapshots.CurrentRow?.DataBoundItem is not CcsBackupRecord snapshot)
         {
-            Notify("Select a CCS configuration snapshot first.", "Nothing selected");
+            Notify("Pick a saved shared folder setting first.", "Nothing selected");
             return;
         }
 
@@ -214,10 +297,10 @@ public sealed partial class MainForm
                 }
             }
 
-            if (!Confirm("Restore CCS configuration snapshot",
-                    $"Restore CCS configuration from {snapshot.RecordName}?\n\n" +
-                    $"Recorded state: {snapshot.StateDisplay}\nStore path: {snapshot.StorePathDisplay}\nIdentity: {snapshot.IdentityDisplay}\n\n" +
-                    "A new snapshot of the current CCS configuration will be saved first."))
+            if (!Confirm("Put the shared folder settings back",
+                    $"Put back the shared folder settings from {snapshot.RecordName}?\n\n" +
+                    $"Was the shared folder on: {PlainSnapshotState(snapshot.StateDisplay)}\nShared folder: {snapshot.StorePathDisplay}\nWindows user: {snapshot.IdentityDisplay}\n\n" +
+                    "MICRO saves the current settings first."))
                 return;
 
             var snapName = BackupService.ProposeCcsSnapshotFileName();
@@ -241,7 +324,7 @@ public sealed partial class MainForm
         if (!CanChangeCcs()) return;
         if (_ccsFileBackups.CurrentRow?.DataBoundItem is not CcsFileBackupRecord record)
         {
-            Notify("Select a CCS store file backup first.", "Nothing selected");
+            Notify("Pick a saved shared folder file first.", "Nothing selected");
             return;
         }
 
@@ -252,14 +335,14 @@ public sealed partial class MainForm
                 : "The record has no earlier file, so the file created by that import is removed.";
 
         var preview =
-            $"Restore one store file:{Environment.NewLine}{Environment.NewLine}" +
-            $"Store folder: {record.StorePath}{Environment.NewLine}" +
+            $"Put back one shared folder file:{Environment.NewLine}{Environment.NewLine}" +
+            $"Shared folder: {record.StorePath}{Environment.NewLine}" +
             $"File: {record.FileName}{Environment.NewLine}" +
-            $"Previous certificate: {record.PreviousDisplay}{Environment.NewLine}" +
-            $"Health: {record.Restorable}{Environment.NewLine}{Environment.NewLine}" +
+            $"Certificate before: {record.PreviousDisplay}{Environment.NewLine}" +
+            $"Can undo: {PlainUndoState(record.Restorable)}{Environment.NewLine}{Environment.NewLine}" +
             what + $"{Environment.NewLine}{Environment.NewLine}Continue?";
 
-        if (!Confirm("Restore the CCS store file", preview)) return;
+        if (!Confirm("Put the shared folder file back", preview)) return;
 
         await RunGuardedWriteAsync(
             $"Restoring {record.FileName}…",
@@ -293,7 +376,7 @@ public sealed partial class MainForm
 
         _farmBusy = true;
         UpdateActionButtons();
-        _farmState.Text = $"Auditing {servers.Count} server(s): {string.Join(", ", servers)}…";
+        _farmState.Text = $"Checking {servers.Count} server(s): {string.Join(", ", servers)}…";
 
         try
         {
@@ -304,13 +387,13 @@ public sealed partial class MainForm
             ApplyFarmFilter();
 
             var driftCount = rows.Count(r => r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase));
-            var errNote = errors.Count > 0 ? $" Errors: {errors.Count} server(s) failed ({string.Join(" | ", errors)})." : "";
-            _farmState.Text = $"Audited {servers.Count} server(s), {rows.Count} binding row(s), {driftCount} farm drift item(s).{errNote}";
+            var errNote = errors.Count > 0 ? $" {errors.Count} server(s) could not be read ({string.Join(" | ", errors)})." : "";
+            _farmState.Text = $"Checked {servers.Count} server(s) and {rows.Count} website address(es). {driftCount} difference(s) between servers.{errNote}";
         }
         catch (Exception ex)
         {
             if (!IsDisposed)
-                _farmState.Text = $"Farm audit failed: {ex.Message}";
+                _farmState.Text = $"Could not check the servers: {ex.Message}";
         }
         finally
         {
@@ -323,20 +406,22 @@ public sealed partial class MainForm
     {
         var q = _farmFilter.Text;
         var filtered = _farmRows.Where(r =>
-            GridHelper.MatchesAny(q, r.ServerName, r.SiteName, r.BindingInformation, r.HostName, r.SslMode, r.CertificateThumbprint, r.CertificateStatus, r.CcsStatus, r.Consistency));
+            GridHelper.MatchesAny(q, r.ServerName, r.SiteName, r.BindingInformation, r.HostName, r.SslMode, r.CertificateThumbprint,
+                r.CertificateStatus, PlainCertificateStatus(r.CertificateStatus), r.CcsStatus, r.Consistency, PlainFarmConsistency(r.Consistency)));
         GridHelper.Bind(_farmGrid, filtered);
+        ApplyFarmColumns();
     }
 
     private void ExportFarmCsv()
     {
         if (_farmRows.Count == 0)
         {
-            Notify("Run Audit Farm first before exporting.", "No farm data");
+            Notify("Click 'Check servers now' first, then save the list.", "No server data yet");
             return;
         }
         using var dlg = new SaveFileDialog
         {
-            Title = "Export Web-Farm SSL Inventory CSV",
+            Title = "Save server certificate list",
             Filter = "CSV File (*.csv)|*.csv",
             FileName = $"IIS-WebFarm-SSL-{DateTime.Now:yyyyMMdd-HHmm}.csv"
         };
@@ -353,6 +438,84 @@ public sealed partial class MainForm
         }
         File.WriteAllLines(dlg.FileName, lines);
         Notify($"Exported web-farm inventory to:\n{dlg.FileName}", "Export complete");
+    }
+
+    private async void FixFarmDrift()
+    {
+        if (_farmBusy) return;
+        if (!IsAdministrator())
+        {
+            Notify("Please run MICRO-ISS-Manager as Administrator before updating farm certificates.", "Administrator required");
+            return;
+        }
+
+        var plan = FarmInventoryService.BuildDriftRemediationPlan(_farmRows);
+        if (plan.Count == 0)
+        {
+            Notify("No certificate drift detected across the checked servers. Click 'Check servers now' after adding servers.", "No drift found");
+            return;
+        }
+
+        var summaryLines = string.Join("\n", plan.Take(10).Select(t =>
+            $"• {t.TargetServer} — {t.TargetSiteName} ({(string.IsNullOrWhiteSpace(t.HostName) ? t.TargetBindingInformation : t.HostName)}) → {t.RecommendedAction}"));
+        if (plan.Count > 10)
+            summaryLines += $"\n… and {plan.Count - 10} more.";
+
+        var choice = MessageBox.Show(
+            this,
+            $"Found {plan.Count} binding(s) that do not match the recommended certificate on the farm:\n\n{summaryLines}\n\n" +
+            "Click Yes to browse for a .pfx file to deploy (for CCS or local import), No to use certificates already present on the servers, or Cancel to stop.",
+            "Fix drift across servers",
+            MessageBoxButtons.YesNoCancel,
+            MessageBoxIcon.Question);
+
+        if (choice == DialogResult.Cancel)
+            return;
+
+        string? pfxPath = null;
+        string? pfxPwd = null;
+        if (choice == DialogResult.Yes)
+        {
+            using var ofd = new OpenFileDialog
+            {
+                Title = "Pick certificate (.pfx) to deploy across the farm",
+                Filter = "Certificate Files (*.pfx;*.p12)|*.pfx;*.p12"
+            };
+            if (ofd.ShowDialog(this) != DialogResult.OK)
+                return;
+            pfxPath = ofd.FileName;
+
+            using var pwdDlg = new SecurePasswordDialog("PFX Password", "Enter the certificate file password (leave empty if none):");
+            if (pwdDlg.ShowDialog(this) == DialogResult.OK)
+                pfxPwd = pwdDlg.Password is null ? "" : new System.Net.NetworkCredential("", pwdDlg.Password).Password;
+        }
+
+        _farmBusy = true;
+        UpdateActionButtons();
+        _farmState.Text = $"Aligning {plan.Count} drifted binding(s) across the farm…";
+        try
+        {
+            var res = await _farmService.RemediateDriftAsync(plan, pfxPath, pfxPwd, _iis, _backup, _ccsLatest);
+            if (IsDisposed) return;
+
+            ChangeJournalService.Record("Farm drift remediation", $"{plan.Count} binding(s)", res.Summary, string.Join(" | ", res.Details.Take(4)), res.Ok);
+            MessageBox.Show(
+                this,
+                $"{res.Summary}\n\n{string.Join("\n", res.Details)}",
+                "Farm drift update result",
+                MessageBoxButtons.OK,
+                res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+
+            _farmBusy = false;
+            RunFarmAudit();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                Refuse(ex.Message, "Farm drift fix failed");
+            _farmBusy = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
     }
 
 }

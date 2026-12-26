@@ -52,7 +52,7 @@ public sealed class TlsHardeningDialog : Form
         profileBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         profileBar.Controls.Add(new Label
         {
-            Text = "Profile:",
+            Text = "Safety level:",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             Margin = new Padding(0, 6, 8, 6)
@@ -69,14 +69,15 @@ public sealed class TlsHardeningDialog : Form
         GridHelper.AttachRowTone<HardeningRow>(_grid, row => row.Matches ? RowTone.Good : RowTone.Warn);
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
-        var apply = new Button { Text = "Apply hardening…", Enabled = isAdministrator };
+        var apply = new Button { Text = "Apply these settings…", Enabled = isAdministrator };
         apply.Click += (_, _) => ApplyHardening();
-        var restore = new Button { Text = "Restore from backup…", Enabled = isAdministrator };
+        var restore = new Button { Text = "Put back from a backup…", Enabled = isAdministrator };
         restore.Click += (_, _) => RestoreBackup();
-        var export = new Button { Text = "Export .reg…" };
+        var export = new Button { Text = "Save settings file (.reg)…" };
         export.Click += (_, _) => ExportReg();
 
         var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, apply, restore, export);
+        GridHelper.StylePrimaryButton(apply, minWidth: 145);
 
         Controls.Add(_grid);
         Controls.Add(banner);
@@ -98,16 +99,10 @@ public sealed class TlsHardeningDialog : Form
             ? TlsHardeningService.CompatibilityProfile()
             : TlsHardeningService.ModernProfile();
 
-        Text = $"TLS Hardening (SCHANNEL) — {ProfileName}";
+        Text = $"TLS safety settings (whole computer) — {ProfileName}";
         _state.Text = compatibility
-            ? "Keeps TLS 1.0/1.1 for old clients, but turns off SSL 2.0/3.0, RC4, RC2, 3DES, DES, NULL and MD5, " +
-              "and keeps TLS 1.2/1.3. It adds AES-CBC and static RSA suites so old clients can connect. " +
-              "Overview still warns about TLS 1.0/1.1 while this profile is active. A backup is written before any change. " +
-              "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers."
-            : "Turns off SSL 2.0/3.0, TLS 1.0/1.1, RC4, RC2, 3DES, DES, NULL and MD5, keeps TLS 1.2/1.3, " +
-              "and sets a modern cipher suite order. This stops DROWN, POODLE, FREAK, Logjam and BEAST. " +
-              "It changes the whole machine, not one site. A backup is written before any change. " +
-              "Apply and Restore need administrator rights. Restart IIS or Windows, then run Audit TLS / Ciphers.";
+            ? "This level still lets older visitors connect. It turns off very old, unsafe methods (SSL 2.0/3.0, RC4, RC2, 3DES, DES, NULL and MD5) and keeps TLS 1.2 and 1.3. It also adds older safe methods so old browsers and apps can connect. Overview will still warn about TLS 1.0/1.1 while this level is on. MICRON saves a backup copy before any change. Applying or restoring needs administrator rights. Restart IIS or Windows, then run the check again."
+            : "This level turns off old, unsafe methods (SSL 2.0/3.0, TLS 1.0/1.1, RC4, RC2, 3DES, DES, NULL and MD5), keeps TLS 1.2 and 1.3, and sets a safer order for cipher suites. This helps stop known attacks on old TLS. It changes the whole computer, not one website. MICRON saves a backup copy before any change. Applying or restoring needs administrator rights. Restart IIS or Windows, then run the check again.";
 
         RefreshRows();
     }
@@ -129,16 +124,16 @@ public sealed class TlsHardeningDialog : Form
     {
         if (!_isAdministrator)
         {
-            MessageBox.Show(this, "Relaunch MICRON as administrator to change SCHANNEL settings.",
+            MessageBox.Show(this, "You need administrator rights to change these settings. Close MICRON, then start it again as administrator.",
                 "Administrator rights needed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
         var answer = MessageBox.Show(
             this,
-            $"Apply {ProfileName} to this machine?\n\nWrite {_changes.Count} SCHANNEL values. " +
-            "A backup is written first. Restart IIS or Windows before the change takes full effect.",
-            "Apply TLS hardening",
+            $"Change SSL/TLS settings for this whole computer to '{ProfileName}'?\n\nMICRON will change {_changes.Count} settings. " +
+            "It saves a backup copy first. Restart IIS or Windows before the change works fully.",
+            "Change TLS settings",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,
             MessageBoxDefaultButton.Button2);
@@ -153,8 +148,8 @@ public sealed class TlsHardeningDialog : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "The backup could not be written, so nothing was changed.\n\n" + ex.Message,
-                "TLS hardening", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "MICRON could not save a backup copy, so it changed nothing.\n\n" + ex.Message,
+                "TLS settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
@@ -163,8 +158,8 @@ public sealed class TlsHardeningDialog : Form
         {
             _journal("TLS hardening", $"SCHANNEL ({ProfileName})", $"Failed after {applied} value(s).", false, error);
             RefreshRows();
-            MessageBox.Show(this, $"Stopped after {applied} value(s).\n\n{error}\n\nBackup: {backupPath}",
-                "TLS hardening failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"MICRON stopped after changing {applied} setting(s).\n\n{error}\n\nBackup copy: {backupPath}",
+                "Could not finish", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
@@ -173,14 +168,14 @@ public sealed class TlsHardeningDialog : Form
         Changed = true;
 
         var verification = mismatches.Count == 0
-            ? $"All {applied} values read back as written. Restart IIS or Windows, then run Audit TLS / Ciphers."
-            : $"{mismatches.Count} value(s) did not read back as written: " +
+            ? $"MICRON checked all {applied} changed settings and they match. Restart IIS or Windows, then run the check again."
+            : $"{mismatches.Count} setting(s) did not match after the change: " +
               string.Join("; ", mismatches.Take(3).Select(m => m.Label)) + ".";
 
         _state.Text = verification;
         _journal("TLS hardening", $"SCHANNEL ({ProfileName})", $"{applied} SCHANNEL values written.", mismatches.Count == 0, verification);
-        MessageBox.Show(this, $"{applied} values written.\n\n{verification}\n\nBackup: {backupPath}",
-            "TLS hardening applied", MessageBoxButtons.OK,
+        MessageBox.Show(this, $"{applied} settings changed.\n\n{verification}\n\nBackup copy: {backupPath}",
+            "TLS settings changed", MessageBoxButtons.OK,
             mismatches.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
@@ -188,15 +183,15 @@ public sealed class TlsHardeningDialog : Form
     {
         using var open = new OpenFileDialog
         {
-            Title = "Restore TLS settings from backup",
+            Title = "Choose a TLS settings backup file",
             Filter = "TLS hardening backup (*.json)|*.json|All files (*.*)|*.*"
         };
         if (open.ShowDialog(this) != DialogResult.OK) return;
 
         var answer = MessageBox.Show(
             this,
-            "Put back the values in this backup?\n\n" + open.FileName,
-            "Restore TLS settings",
+            "Put back the TLS settings from this backup file?\n\n" + open.FileName,
+            "Put back settings",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,
             MessageBoxDefaultButton.Button2);
@@ -216,13 +211,13 @@ public sealed class TlsHardeningDialog : Form
         Changed = true;
         var wrong = TlsHardeningService.VerifyBackup(json, _store);
         var verification = wrong.Count == 0
-            ? $"{restored} value(s) restored and read back as before. Restart IIS or Windows, then run Audit TLS / Ciphers."
-            : $"{restored} value(s) restored, but {wrong.Count} did not read back: " +
-              string.Join("; ", wrong.Take(3)) + ". Another policy may override them.";
+            ? $"MICRON put back {restored} setting(s) and checked them. Restart IIS or Windows, then run the check again."
+            : $"MICRON put back {restored} setting(s), but {wrong.Count} did not match: " +
+              string.Join("; ", wrong.Take(3)) + ". Another computer policy may override them.";
         _state.Text = verification;
         _journal("TLS hardening restore", Path.GetFileName(open.FileName), $"{restored} values restored.",
             wrong.Count == 0, verification);
-        MessageBox.Show(this, verification, "TLS settings restored", MessageBoxButtons.OK,
+        MessageBox.Show(this, verification, "TLS settings put back", MessageBoxButtons.OK,
             wrong.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
@@ -230,7 +225,7 @@ public sealed class TlsHardeningDialog : Form
     {
         using var save = new SaveFileDialog
         {
-            Title = "Export TLS hardening as a .reg file",
+            Title = "Save the TLS settings as a .reg file",
             Filter = "Registry file (*.reg)|*.reg",
             FileName = $"tls-hardening-{Environment.MachineName}"
         };
@@ -239,12 +234,12 @@ public sealed class TlsHardeningDialog : Form
         try
         {
             File.WriteAllText(save.FileName, TlsHardeningService.ToRegFile(_changes), Encoding.Unicode);
-            MessageBox.Show(this, $"Exported {_changes.Count} values to:\n{save.FileName}",
-                "Registry file exported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, $"Saved {_changes.Count} settings to:\n{save.FileName}",
+                "Settings file saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "The settings file could not be saved. " + ex.Message, "Save failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -256,7 +251,7 @@ public sealed class TlsHardeningDialog : Form
         [DisplayName("Current")]
         public string Current { get; init; } = "";
 
-        [DisplayName("Target")]
+        [DisplayName("Wanted")]
         public string Target { get; init; } = "";
 
         [Browsable(false)]
