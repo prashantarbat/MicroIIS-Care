@@ -313,32 +313,69 @@ public sealed partial class MainForm : Form
 
     private Panel BuildReadOnlyAdminNoticeBar()
     {
-        var bar = new Panel
+        var back = Color.FromArgb(255, 251, 235);
+        var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 38,
-            BackColor = Color.FromArgb(255, 251, 235),
-            Padding = new Padding(12, 4, 12, 4)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = back,
+            Padding = new Padding(12, 6, 12, 6),
+            Margin = Padding.Empty
         };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
         var msg = new Label
         {
             Text = "Read-Only Mode (Not Administrator) — Inspect websites, CVE patches, and export a PDF Fix Plan; unlock Admin Mode to apply changes.",
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
             ForeColor = Color.FromArgb(146, 64, 14),
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Margin = new Padding(0, 4, 12, 4)
         };
-        var unlockBtn = new Button { Text = "Unlock Admin Mode", Dock = DockStyle.Right };
-        GridHelper.StylePrimaryButton(unlockBtn, minWidth: 155);
+
+        var unlockBtn = new Button { Text = "Unlock Admin Mode" };
+        GridHelper.StylePrimaryButton(unlockBtn, minWidth: 158);
+        unlockBtn.Margin = new Padding(0);
         unlockBtn.Click += (_, _) => RelaunchAsAdministrator();
-        var pdfBtn = new Button { Text = "Save PDF Fix Plan…", Dock = DockStyle.Right };
-        GridHelper.StyleButton(pdfBtn, minWidth: 145);
+
+        var pdfBtn = new Button { Text = "Save PDF Fix Plan…" };
+        GridHelper.StyleButton(pdfBtn, minWidth: 156);
+        pdfBtn.Margin = new Padding(0, 0, 8, 0);
         pdfBtn.Click += (_, _) => ExportPdfReport();
 
-        bar.Controls.Add(msg);
-        bar.Controls.Add(pdfBtn);
-        bar.Controls.Add(unlockBtn);
-        return bar;
+        var actions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            BackColor = back,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        actions.Controls.Add(pdfBtn);
+        actions.Controls.Add(unlockBtn);
+
+        grid.Controls.Add(msg, 0, 0);
+        grid.Controls.Add(actions, 1, 0);
+
+        var wrapper = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = back
+        };
+        var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(253, 230, 138) };
+        wrapper.Controls.Add(grid);
+        wrapper.Controls.Add(divider);
+        return wrapper;
     }
 
     private static Button ConfigureTopButton(Button btn, string text, EventHandler onClick)
