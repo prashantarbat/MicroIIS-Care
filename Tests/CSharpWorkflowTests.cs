@@ -685,6 +685,13 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Equal("Cancelled.", res.Error);
         // Progress<T> posts asynchronously unless awaited briefly on threadpool, so wait slightly for callback drain or check synchronous/direct session reports.
         Assert.Contains(45, session.PercentReported);
+
+        var pendingRebootMsg = WindowsUpdatePatchInstaller.FormatWuaResultError("installation", 4, unchecked((int)0x80240016));
+        Assert.Contains("0x80240016", pendingRebootMsg, StringComparison.Ordinal);
+        Assert.Contains("restart", pendingRebootMsg, StringComparison.OrdinalIgnoreCase);
+
+        var cbsMsg = WindowsUpdatePatchInstaller.FormatWuaResultError("installation", 4, unchecked((int)0x800F0922));
+        Assert.Contains("0x800F0922", cbsMsg, StringComparison.Ordinal);
     }
 
     [Fact]

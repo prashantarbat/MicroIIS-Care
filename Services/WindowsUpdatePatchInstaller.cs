@@ -263,6 +263,7 @@ public sealed partial class WindowsUpdatePatchInstaller
                     2 => $"Installed {installedTitles.Count} update(s) successfully." + (anyReboot ? " Restart Windows to finish." : ""),
                     3 => $"Installed {installedTitles.Count} update(s) with warnings." + (anyReboot ? " Restart Windows to finish." : ""),
                     5 => "Windows Update installation was cancelled.",
+                    4 => "Windows Update failed (ResultCode 4). Check 'View Recent Windows Update History…' for the failing HRESULT, restart if a reboot is waiting, or install the .msu offline.",
                     _ => $"Windows Update finished with result code {lastResultCode}."
                 };
 
@@ -473,6 +474,25 @@ public sealed partial class WindowsUpdatePatchInstaller
         return new PatchInstallResult(ok, anyReboot, files.Count, files.Count, installed.Count, summary, installed, string.Join("; ", errors));
     }
 
+    internal static string FormatWuaResultError(string phase, int resultCode, int hResult)
+    {
+        var hex = hResult != 0 ? $"0x{hResult:X8}" : "none";
+        var hint = unchecked((uint)hResult) switch
+        {
+            0x80240016 => "Another Windows Update install is already running, or a server restart is still pending first. Reboot Windows and try again.",
+            0x80240017 => "The update does not apply to this Windows Server build.",
+            0x80240022 => "Windows Servicing failed while applying the update. Reboot if a restart is waiting, or install the standalone .msu from Microsoft Update Catalog.",
+            0x800F0922 => "Windows Servicing (CBS) failed to stage the update (often caused by a pending reboot or low System Reserved space). Restart Windows first, then retry.",
+            0x800F081F => "Required Windows servicing source files were missing (try 'DISM /Online /Cleanup-Image /RestoreHealth' as Administrator).",
+            0x80070070 => "Not enough free disk space on the system drive.",
+            0x80070005 => "Access denied. Run MicroIIS-Care as Administrator.",
+            0x8024402C or 0x8024401C or 0x80072EE7 or 0x80072EFD => "Could not reach Microsoft Update / WSUS. Download the .msu from Microsoft Update Catalog and use 'Install Offline Update File (.msu)…'.",
+            _ => "Open 'Install / Force Patches… -> View Recent Windows Update History…' for details, restart if a reboot is waiting, or try the offline .msu package."
+        };
+
+        return $"Windows Update {phase} failed (ResultCode {resultCode}, HRESULT {hex}). {hint}";
+    }
+
     internal static (bool Ok, bool NeedsRestart, string Message) InterpretWusaExitCode(int exitCode, string fileName) =>
         exitCode switch
         {
@@ -647,7 +667,9 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
         {
             progress?.Report(new PatchInstallProgress($"Downloading {count} update(s)…", null, false));
             var syncRes = Invoke(downloader, "Download");
-            return (Convert.ToInt32(GetProp(syncRes, "ResultCode")), "");
+            var syncCode = Convert.ToInt32(GetProp(syncRes, "ResultCode"));
+            var syncErr = syncCode is 2 or 3 or 5 ? "" : WindowsUpdatePatchInstaller.FormatWuaResultError("download", syncCode, ExtractWuaHResult(syncRes));
+            return (syncCode, syncErr);
         }
 
         var sw = Stopwatch.StartNew();
@@ -688,7 +710,8 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
 
         var downloadResult = Invoke(downloader, "EndDownload", job);
         var downloadCode = Convert.ToInt32(GetProp(downloadResult, "ResultCode"));
-        return (downloadCode, "");
+        var downloadErr = downloadCode is 2 or 3 or 5 ? "" : WindowsUpdatePatchInstaller.FormatWuaResultError("download", downloadCode, ExtractWuaHResult(downloadResult));
+        return (downloadCode, downloadErr);
     }
 
     private static (int ResultCode, bool RebootRequired, string Error) RunInstallWithProgress(
@@ -711,7 +734,10 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
         {
             progress?.Report(new PatchInstallProgress($"Installing {count} update(s) (this may take several minutes)…", null, false));
             var syncRes = Invoke(installer, "Install");
-            return (Convert.ToInt32(GetProp(syncRes, "ResultCode")), Convert.ToBoolean(GetProp(syncRes, "RebootRequired")), "");
+            var syncCode = Convert.ToInt32(GetProp(syncRes, "ResultCode"));
+            var syncReboot = Convert.ToBoolean(GetProp(syncRes, "RebootRequired"));
+            var syncErr = syncCode is 2 or 3 or 5 ? "" : WindowsUpdatePatchInstaller.FormatWuaResultError("installation", syncCode, ExtractWuaHResult(syncRes));
+            return (syncCode, syncReboot, syncErr);
         }
 
         var sw = Stopwatch.StartNew();
@@ -745,7 +771,32 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
         var installResult = Invoke(installer, "EndInstall", job);
         var installCode = Convert.ToInt32(GetProp(installResult, "ResultCode"));
         var reboot = Convert.ToBoolean(GetProp(installResult, "RebootRequired"));
-        return (installCode, reboot, "");
+        var err = installCode is 2 or 3 or 5 ? "" : WindowsUpdatePatchInstaller.FormatWuaResultError("installation", installCode, ExtractWuaHResult(installResult));
+        return (installCode, reboot, err);
+    }
+
+    private static int ExtractWuaHResult(object result)
+    {
+        try
+        {
+            var perUpdate = Invoke(result, "GetUpdateResult", 0);
+            var itemHr = Convert.ToInt32(GetProp(perUpdate, "HResult"));
+            if (itemHr != 0)
+                return itemHr;
+        }
+        catch
+        {
+            // Fall through to aggregate HResult.
+        }
+
+        try
+        {
+            return Convert.ToInt32(GetProp(result, "HResult"));
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     public IReadOnlyList<WindowsUpdateHistoryEntry> QueryHistory(int maxEntries)
