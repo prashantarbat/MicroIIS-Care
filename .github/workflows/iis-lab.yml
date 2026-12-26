@@ -102,24 +102,21 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Prepare IIS and URL Rewrite
-        shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Lab\Setup-IisLab.ps1
+        shell: cmd
+        run: call .\Lab\Setup-IisLab.cmd
 
       - name: Build application
+        shell: cmd
         run: dotnet build .\MicronIISSSLManager.csproj --configuration Release
 
       - name: Run IIS write tests
-        shell: powershell
+        shell: cmd
         env:
           MICRON_IIS_LAB: '1'
           # Set only on a disposable runner: the SCHANNEL test writes machine-wide values and
           # restores the previous values afterwards.
           MICRON_IIS_LAB_ALLOW_SCHANNEL: '1'
-        run: >
-          dotnet test .\Tests\Lab\MicronIISSSLManager.LabTests.csproj
-          --configuration Release
-          --logger "trx;LogFileName=iis-lab.trx"
-          --results-directory artifacts
+        run: dotnet test .\Tests\Lab\MicronIISSSLManager.LabTests.csproj --configuration Release --logger "trx;LogFileName=iis-lab.trx" --results-directory artifacts
 
       - name: Upload test results
         if: always()
@@ -131,5 +128,5 @@ jobs:
 
       - name: Remove lab sites and folders
         if: always()
-        shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Lab\Reset-IisLab.ps1
+        shell: cmd
+        run: call .\Lab\Reset-IisLab.cmd

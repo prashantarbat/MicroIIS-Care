@@ -562,6 +562,7 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Contains("MICRO-ISS-Manager (WEB01)", doc.RootElement.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal(1, doc.RootElement.GetProperty("Critical").GetInt32());
         Assert.Equal(2, doc.RootElement.GetProperty("Warnings").GetInt32());
+        Assert.True(CliAuditRunner.ShouldHandle(["--lab-reset"]));
     }
 
     [Fact]

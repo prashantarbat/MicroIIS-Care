@@ -20,6 +20,7 @@ public static class CliAuditRunner
     public static bool ShouldHandle(string[] args) =>
         args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--lab-reset", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("-h", StringComparison.OrdinalIgnoreCase));
 
@@ -32,6 +33,9 @@ public static class CliAuditRunner
             PrintUsage();
             return 0;
         }
+
+        if (args.Any(a => a.Equals("--lab-reset", StringComparison.OrdinalIgnoreCase)))
+            return RunLabReset();
 
         var runTls = args.Any(a => a.Equals("--tls", StringComparison.OrdinalIgnoreCase));
         var runProtocolAudit = args.Any(a => a.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
@@ -441,6 +445,7 @@ public static class CliAuditRunner
             Options:
               --audit           Run headless IIS/SSL audit without launching GUI.
               --renew-acme      Auto-renew managed Let's Encrypt certs inside renewal window.
+              --lab-reset       Remove MicronLab-* IIS sites, pools, and temp folders cleanly.
               --tls             Probe live TLS (SNI) certificate on every HTTPS binding.
               --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
               --farm <servers>  Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
@@ -456,5 +461,45 @@ public static class CliAuditRunner
               2  Critical findings detected (or warnings/due renewals with --fail-on-warn)
               3  Discovery/runtime error (such as missing Administrator permissions)
             """);
+    }
+
+    private static int RunLabReset()
+    {
+        try
+        {
+            if (IisInstallationService.Check().Status != IisInstallationStatus.NotInstalled)
+            {
+                using var manager = new Microsoft.Web.Administration.ServerManager();
+                var sites = manager.Sites.Where(s => s.Name.StartsWith("MicronLab-", StringComparison.OrdinalIgnoreCase)).ToList();
+                foreach (var site in sites)
+                {
+                    Console.WriteLine($"Removing site {site.Name}");
+                    manager.Sites.Remove(site);
+                }
+
+                var pools = manager.ApplicationPools.Where(p => p.Name.StartsWith("MicronLab-", StringComparison.OrdinalIgnoreCase)).ToList();
+                foreach (var pool in pools)
+                {
+                    Console.WriteLine($"Removing application pool {pool.Name}");
+                    manager.ApplicationPools.Remove(pool);
+                }
+
+                if (sites.Count > 0 || pools.Count > 0)
+                    manager.CommitChanges();
+            }
+
+            foreach (var dir in Directory.GetDirectories(Path.GetTempPath(), "MicronLab-*"))
+            {
+                Console.WriteLine($"Removing folder {dir}");
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR during --lab-reset: {ex.Message}");
+            return 1;
+        }
     }
 }

@@ -42,24 +42,22 @@ applications and virtual directories for a selected website to another folder or
 
 Build on a Windows machine with the .NET 10 SDK installed:
 
-```powershell
+```cmd
 dotnet restore
-dotnet publish .\MicronIISSSLManager.csproj -c Release -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true -o .\publish
+dotnet publish .\MicronIISSSLManager.csproj -c Release -r win-x64 --self-contained true -p:EnablePortableRids=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o .\publish
 ```
 
-Or use the included publish & Authenticode signing helper (`Scripts\Publish-And-Sign.ps1` — see [SIGNING.md](SIGNING.md) for certificate discovery, thumbprint/PFX signing, and troubleshooting):
+Or use the included `cmd.exe` publish & Authenticode signing helper (`Scripts\Publish-And-Sign.cmd` — see [SIGNING.md](SIGNING.md) for certificate discovery, thumbprint/PFX signing, and troubleshooting):
 
-```powershell
-# Publish and sign using an enterprise Code Signing certificate in CurrentUser\My or LocalMachine\My:
-.\Scripts\Publish-And-Sign.ps1 -CertThumbprint YOUR_CODESIGN_THUMBPRINT
+```cmd
+:: Publish and sign using an enterprise Code Signing certificate in CurrentUser\My or LocalMachine\My:
+Scripts\Publish-And-Sign.cmd --thumbprint YOUR_CODESIGN_THUMBPRINT
 
-# Or auto-select the newest valid Code Signing cert (pass -NoTimestamp if offline/air-gapped):
-.\Scripts\Publish-And-Sign.ps1 -AutoSelectCert
+:: Or auto-select the newest valid Code Signing cert (pass --no-timestamp if offline/air-gapped):
+Scripts\Publish-And-Sign.cmd --auto-cert
 
-# Or sign an already published binary with a PFX file:
-.\Scripts\Publish-And-Sign.ps1 -SignOnly -PfxPath C:\Keys\codesign.pfx
+:: Or sign an already published binary with a PFX file:
+Scripts\Publish-And-Sign.cmd --sign-only --pfx C:\Keys\codesign.pfx
 ```
 
 The output is `publish\MICRO-ISS-Manager.exe` (with embedded multi-resolution application icon). Test on a non-production IIS server first.
@@ -85,7 +83,7 @@ The window is one class split across six files. Each file holds one area: the ta
 
 Run the application build and Windows-targeted regression tests with:
 
-```powershell
+```cmd
 dotnet build .\MicronIISSSLManager.csproj
 dotnet test .\Tests\MicronIISSSLManager.Tests.csproj
 ```
@@ -106,7 +104,7 @@ The runner needs:
 - A disposable VM for the SCHANNEL test. `MICRON_IIS_LAB_ALLOW_SCHANNEL=1` lets that test change machine-wide SCHANNEL values; it restores the previous values in a `finally` block.
 - The CIS checklist test writes two machine-level IIS settings (directory browsing and the Server header) and puts the runner's own values back in a `finally` block, so a normal test run leaves the configuration as it was.
 
-`Lab/Setup-IisLab.ps1` installs the features and URL Rewrite, and `Lab/Reset-IisLab.ps1` removes leftover `MicronLab-*` sites, pools and temp folders. Run the reset script by hand after a cancelled or crashed run.
+`Lab/Setup-IisLab.cmd` installs the features and URL Rewrite via DISM/`cmd.exe`, and `Lab/Reset-IisLab.cmd` removes leftover `MicronLab-*` sites, pools and temp folders via pure C#. Run the reset script by hand after a cancelled or crashed run.
 
 ## Run
 - Start normally for read-only discovery. The **Overview** page summarizes binding health, findings, upcoming renewals, and installed certificates, with shortcuts to common tasks and the System Readiness Check. Its priority queue shows only Critical and Warning findings; Info-only items stay in the Findings dialog. The detailed tabs remain available for IIS Bindings, Certificates, What Windows Serves (HTTP.sys), Central Store, Renewals, Backups & Restore, Multi-Server, and HTTP Coverage work.
@@ -133,7 +131,7 @@ The runner needs:
 
 Run without opening the desktop UI for automated daily audits:
 
-```powershell
+```cmd
 MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json --fail-on-warn
 ```
 
@@ -154,7 +152,7 @@ MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json
 4. Certificate chain checks during background discovery and TLS probes run offline (`NoCheck`) for speed and air-gap safety; use **Check Online Revocation (CRL/OCSP)** inside **Certificate Details** when online CRL/OCSP verification is required.
 5. On a non-English server, central certificate store entries in the netsh text table are recognized by block structure and by the `SslCcsBindingInfo` registry key rather than by label. If that key cannot be read **and** a port-only block carries no certificate fields, the app reports the block as unconfirmed instead of guessing.
 6. The SAN hostname matcher supports exact names and a single left-most wildcard label (for example `*.example.com` matches `www.example.com`, not `example.com` or `a.b.example.com`).
-7. **Publish-time Authenticode Signing**: The release executable should be signed with your internal enterprise Code Signing certificate via `Scripts\Publish-And-Sign.ps1` before production rollout.
+7. **Publish-time Authenticode Signing**: The release executable should be signed with your internal enterprise Code Signing certificate via `Scripts\Publish-And-Sign.cmd` before production rollout.
 8. CCS is disabled by default after the IIS feature is installed, and a CCS binding cannot be served in that state. Renaming needs DNS names inside the certificate; files whose certificate cannot be read or name no host can only be removed (with backup copy preserved) rather than renamed.
 9. **Website relocation** copies all applications and virtual directories of a site selected from the HTTPS Bindings tab. Junctions and symbolic links are not followed; the migration stops and reports them for manual handling. The source content is not deleted automatically, and the destination folder must be empty.
 10. Website relocation does not move IIS access logs or application/system log and temp folders outside the configured website physical paths.

@@ -81,7 +81,7 @@ internal sealed class LabSite : IDisposable
         }
         catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException or IOException)
         {
-            // Cleanup is best effort; Reset-IisLab.ps1 removes leftovers.
+            // Cleanup is best effort; Reset-IisLab.cmd removes leftovers.
         }
 
         try

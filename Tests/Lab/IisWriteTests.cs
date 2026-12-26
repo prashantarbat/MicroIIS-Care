@@ -50,7 +50,7 @@ public sealed class IisWriteTests
     [IisLabFact]
     public async Task RedirectAndHstsAreWrittenToTheLiveSite()
     {
-        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.ps1 on the runner.");
+        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.cmd on the runner.");
 
         using var site = LabSite.Create();
         var service = new HttpsPolicyService();
@@ -272,7 +272,7 @@ public sealed class IisWriteTests
     [IisLabFact]
     public void ApplyAndRestoreReturnTheOriginalWebConfigBytes()
     {
-        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.ps1 on the runner.");
+        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.cmd on the runner.");
 
         using var site = LabSite.Create();
         var webConfigPath = Path.Combine(site.Root, "web.config");
@@ -315,7 +315,7 @@ public sealed class IisWriteTests
     [IisLabFact]
     public void LiveSiteRefusesToWriteWhenTheFileChangedAfterThePreview()
     {
-        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.ps1 on the runner.");
+        Assert.True(UrlRewriteInstalled(), "The IIS URL Rewrite module is not installed. Run Lab/Setup-IisLab.cmd on the runner.");
 
         using var site = LabSite.Create();
         var webConfigPath = Path.Combine(site.Root, "web.config");
