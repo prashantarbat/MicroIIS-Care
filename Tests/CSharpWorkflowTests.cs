@@ -560,7 +560,7 @@ public sealed class CSharpWorkflowTests : IDisposable
             CliAuditRunner.BuildWebhookPayload("WEB01", 1, 2, 1, 0,
                 [new HealthFinding { Severity = "Critical", Category = "Expired cert", Target = "Shop", Message = "Expired" }]));
         using var doc = System.Text.Json.JsonDocument.Parse(payloadJson);
-        Assert.Contains("MICRO-ISS-Manager (WEB01)", doc.RootElement.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Contains("MicroIIS-Care (WEB01)", doc.RootElement.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal(1, doc.RootElement.GetProperty("Critical").GetInt32());
         Assert.Equal(2, doc.RootElement.GetProperty("Warnings").GetInt32());
         Assert.True(CliAuditRunner.ShouldHandle(["--lab-reset"]));
@@ -1037,7 +1037,7 @@ public sealed class CSharpWorkflowTests : IDisposable
 
         var archiveDir = Path.Combine(_root, "pdf-archive");
         Directory.CreateDirectory(archiveDir);
-        var staleFile = Path.Combine(archiveDir, "MICRO-ISS-Audit-WEB01-20200101-000000.pdf");
+        var staleFile = Path.Combine(archiveDir, "MicroIIS-Care-Audit-WEB01-20200101-000000.pdf");
         File.WriteAllText(staleFile, "stale");
         File.SetLastWriteTimeUtc(staleFile, DateTime.UtcNow.AddDays(-90));
 

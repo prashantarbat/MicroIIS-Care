@@ -19,7 +19,7 @@ public sealed class AboutDialog : Form
         var description = asm.GetCustomAttribute<AssemblyDescriptionAttribute>()?.Description
             ?? "Standalone Windows Forms tool for IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, and targeted rollback.";
 
-        Text = "About MICRO-ISS-Manager";
+        Text = $"About {AppInfo.ProductName}";
         GridHelper.ApplyAppIcon(this);
         Width = 820;
         Height = 640;
@@ -59,7 +59,7 @@ public sealed class AboutDialog : Form
         titleStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         titleStack.Controls.Add(new Label
         {
-            Text = $"MICRO-ISS-Manager — Version {version}",
+            Text = $"{AppInfo.ProductName} — Version {version}",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Color.FromArgb(15, 23, 42),
             AutoSize = true,
@@ -148,7 +148,7 @@ public sealed class AboutDialog : Form
     {
         var sb = new StringBuilder();
         sb.AppendLine("APPLICATION & RUNTIME DETAILS");
-        sb.AppendLine($"  Application:         MICRO-ISS-Manager");
+        sb.AppendLine($"  Application:         {AppInfo.ProductName}");
         sb.AppendLine($"  Version:             {version}");
         sb.AppendLine($"  Runtime:             {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"  OS / Architecture:   {Environment.OSVersion} ({RuntimeInformation.OSArchitecture})");
@@ -216,10 +216,12 @@ public sealed class AboutDialog : Form
         sb.AppendLine("  • Pure C# architecture (zero PowerShell / winrs): native Win32 httpapi.dll SSL");
         sb.AppendLine("    binding engine, native Windows CCS registry + DPAPI, CryptoAPI SAN self-signed");
         sb.AppendLine("    certificates, Windows Update + .msu IIS patch scanner/installer with CVE/CVSS.");
-        sb.AppendLine("  • Built-in RFC 8555 ACME v2 (Let's Encrypt HTTP-01) certificate issuer and installer.");
-        sb.AppendLine("  • Beginner-first Home overview, one-click Turn On HTTPS, External Reachability (DNS &");
-        sb.AppendLine("    Windows Firewall) checker, Recommended Server Security Pack, CIS IIS 10 checklist,");
-        sb.AppendLine("    automatic daily audit Task Scheduler setup, farm drift remediation, and Demo Mode.");
+        sb.AppendLine("  • Built-in RFC 8555 ACME v2 (Let's Encrypt HTTP-01 & DNS-01 webhooks/Cloudflare).");
+        sb.AppendLine("  • Executive PDF compliance & fix reports (0–100 Health Score, custom branding),");
+        sb.AppendLine("    Auto-Pilot batch fix wizard, 60s Canary auto-rollback, CAPI/CNG private-key ACL repair,");
+        sb.AppendLine("    per-site AppPool checks, DNS CAA / OCSP stapling audit, HTTP/2 & HTTP/3 inspection.");
+        sb.AppendLine("  • Whole-site snapshot export & SHA-256 clone restore, per-node direct farm TLS probing,");
+        sb.AppendLine("    Visual Expiry Roadmap, anonymized support bundles, in-app log viewer, and high-contrast mode.");
         return sb.ToString();
     }
 

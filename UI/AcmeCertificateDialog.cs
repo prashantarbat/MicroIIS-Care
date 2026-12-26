@@ -676,7 +676,7 @@ public sealed class AcmeCertificateDialog : Form
         {
             MessageBox.Show(
                 this,
-                "Please restart MICRO-ISS-Manager as Administrator so it can save the new certificate into Windows LocalMachine\\My.",
+                $"Please restart {AppInfo.ProductName} as Administrator so it can save the new certificate into Windows LocalMachine\\My.",
                 "Administrator required",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);

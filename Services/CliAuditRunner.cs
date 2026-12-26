@@ -80,7 +80,7 @@ public static class CliAuditRunner
             settings = (settings with { RenewalWindowDays = w }).Normalized();
 
         if (!jsonStdout)
-            Console.WriteLine($"MICRO-ISS-Manager V{AppInfo.Version} — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
+            Console.WriteLine($"{AppInfo.ProductName} V{AppInfo.Version} — CLI Audit ({Environment.MachineName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss})");
 
         IReadOnlyList<BindingRecord> bindings;
         var iisService = new IisService();
@@ -464,7 +464,7 @@ public static class CliAuditRunner
     {
         var state = critical > 0 || missingIisPatches > 0 ? "Action needed" : warnings > 0 ? "Attention" : "Healthy";
         var summaryText =
-            $"[{state}] MICRO-ISS-Manager ({machineName}): {critical} urgent, {warnings} warning(s), " +
+            $"[{state}] {AppInfo.ProductName} ({machineName}): {critical} urgent, {warnings} warning(s), " +
             $"{renewalsDue} renewal(s) due, {missingIisPatches} missing IIS patch(es).";
 
         if (findings.Count > 0)
@@ -475,7 +475,7 @@ public static class CliAuditRunner
 
         return new
         {
-            title = $"MICRO-ISS-Manager Audit — {machineName}",
+            title = $"{AppInfo.ProductName} Audit — {machineName}",
             text = summaryText,
             MachineName = machineName,
             GeneratedUtc = DateTime.UtcNow,
@@ -561,7 +561,7 @@ public static class CliAuditRunner
     {
         var dir = Path.GetFullPath(folderPath.Trim());
         Directory.CreateDirectory(dir);
-        var fileName = $"MICRO-ISS-Audit-{snap.MachineName}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf";
+        var fileName = $"MicroIIS-Care-Audit-{snap.MachineName}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf";
         var fullPath = Path.Combine(dir, fileName);
 
         PdfReportService.Export(
@@ -571,7 +571,7 @@ public static class CliAuditRunner
         if (keepDays > 0)
         {
             var cutoff = DateTime.UtcNow.AddDays(-keepDays);
-            foreach (var oldFile in Directory.EnumerateFiles(dir, "MICRO-ISS-Audit-*.pdf"))
+            foreach (var oldFile in Directory.EnumerateFiles(dir, "MicroIIS-Care-Audit-*.pdf"))
             {
                 try
                 {
@@ -604,10 +604,10 @@ public static class CliAuditRunner
     private static void PrintUsage()
     {
         Console.WriteLine("""
-            MICRO-ISS-Manager — CLI Audit Mode
+            MicroIIS-Care — CLI Audit Mode
 
             Usage:
-              MICRO-ISS-Manager.exe --audit [options]
+              MicroIIS-Care.exe --audit [options]
 
             Options:
               --audit           Run headless IIS/SSL audit without launching GUI.

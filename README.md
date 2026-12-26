@@ -1,4 +1,4 @@
-# MICRO-ISS-Manager — V0.1.0
+# MicroIIS-Care — V0.1.0
 
 Standalone Windows Forms application for local IIS 10 HTTPS certificate work. It inventories IIS
 bindings, shows the HTTP.sys SSL mappings the server actually serves, verifies the certificate a TLS
@@ -60,7 +60,7 @@ Scripts\Publish-And-Sign.cmd --auto-cert
 Scripts\Publish-And-Sign.cmd --sign-only --pfx C:\Keys\codesign.pfx
 ```
 
-The output is `publish\MICRO-ISS-Manager.exe` (with embedded multi-resolution application icon). Test on a non-production IIS server first.
+The output is `publish\MicroIIS-Care.exe` (with embedded multi-resolution application icon). Test on a non-production IIS server first.
 
 For an ARM64 server, publish with `-r win-arm64`. For 32-bit Windows, this project should be retargeted and tested separately.
 
@@ -132,7 +132,7 @@ The runner needs:
 Run without opening the desktop UI for automated daily audits:
 
 ```cmd
-MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json --fail-on-warn
+MicroIIS-Care.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json --fail-on-warn
 ```
 
 - `--audit`: Runs IIS, HTTP.sys, CCS, Renewal, and Findings discovery headless.
@@ -142,7 +142,7 @@ MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json
 - `--tls`: Probes live SNI/TLS certificates on all bindings.
 - `--tls-audit`: Checks TLS 1.0–1.3 protocols and weak ciphers per binding.
 - `--export <path>`: Saves a `.pdf`, `.json`, `.csv`, `.html` report, or full diagnostics `.zip` bundle (including `compliance-report.pdf`, `iis-security-patches.csv`, `cis-iis10-checklist.csv`, readiness summary, and change journal).
-- `--export-dir <folder>` & `--export-keep <days>`: Saves timestamped daily PDF compliance & baseline-diff reports (`MICRO-ISS-Audit-*.pdf`) and automatically prunes older archives.
+- `--export-dir <folder>` & `--export-keep <days>`: Saves timestamped daily PDF compliance & baseline-diff reports (`MicroIIS-Care-Audit-*.pdf`) and automatically prunes older archives.
 - **Zero-Touch Security & UX Enhancements**: Includes a live **0–100 Health Score**, **Auto-Pilot Fix All Safe Problems** wizard, **60s Canary Auto-Rollback** timer, **CAPI/CNG Private-Key ACL diagnostics & 1-click IIS read-permission repair**, **HTTP/2 & HTTP/3 + Security Response Headers** (`web.config`), **Air-Gapped `.msu` Folder Installer & WUA History**, **Automated ACME DNS-01 (Cloudflare / Webhook)**, **Portable Whole-Site Snapshot (`.zip`)**, and a non-admin **Unlock Admin Mode** ribbon.
 - `--window <days>`: Overrides the Settings renewal warning window.
 - `--webhook <url>`: POSTs the audit summary (including missing IIS CVE counts) as JSON to that URL, for a chat hook or your own endpoint. The exit code does not change when the post fails; the failure is printed.

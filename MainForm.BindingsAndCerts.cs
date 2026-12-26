@@ -1458,7 +1458,7 @@ public sealed partial class MainForm
         {
             Title = $"Save portable snapshot (.zip) — {spec.SiteName}",
             Filter = "Portable Website Snapshot (*.zip)|*.zip",
-            FileName = $"MICRO-SiteSnapshot-{spec.SiteName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+            FileName = $"MicroIIS-Care-SiteSnapshot-{spec.SiteName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
         };
         if (sfd.ShowDialog(this) != DialogResult.OK)
             return;

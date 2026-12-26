@@ -27,7 +27,7 @@ public sealed class WelcomeDialog : Form
 
     public WelcomeDialog()
     {
-        Text = $"Welcome to MICRO-ISS-Manager (V{AppInfo.Version})";
+        Text = $"Welcome to {AppInfo.ProductName} (V{AppInfo.Version})";
         GridHelper.ApplyAppIcon(this);
         Width = 660;
         Height = 470;

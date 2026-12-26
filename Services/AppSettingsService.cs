@@ -218,7 +218,7 @@ public sealed class AppSettingsService
 
             File.WriteAllText(
                 Path.Combine(stage, "profile-manifest.txt"),
-                $"MICRO-ISS-Manager V{AppInfo.Version} Server Profile\nExportedUtc: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z\nSecrets: None (passwords and DPAPI keys are never exported).\n");
+                $"{AppInfo.ProductName} V{AppInfo.Version} Server Profile\nExportedUtc: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z\nSecrets: None (passwords and DPAPI keys are never exported).\n");
 
             var dir = Path.GetDirectoryName(fullZip);
             if (!string.IsNullOrWhiteSpace(dir))

@@ -16,14 +16,14 @@
          They do not fit the service shape this app uses, so they stay off; all other warnings are errors. -->
     <NoWarn>$(NoWarn);CA1822;CA1859</NoWarn>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <AssemblyName>MICRO-ISS-Manager</AssemblyName>
+    <AssemblyName>MicroIIS-Care</AssemblyName>
     <RootNamespace>MicronIISSSLManager</RootNamespace>
     <Version>0.1.0</Version>
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
     <FileVersion>0.1.0.0</FileVersion>
-    <Product>MICRO-ISS-Manager</Product>
-    <Company>MICRO</Company>
-    <Description>Standalone Windows Forms tool for local IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), handoff renewals, certificate hygiene, and targeted rollback.</Description>
+    <Product>MicroIIS-Care</Product>
+    <Company>Micron</Company>
+    <Description>Pure C# Windows Desktop &amp; CLI suite (MicroIIS-Care) for IIS 10 HTTPS bindings, HTTP.sys SSL reconciliation, Central Certificate Store (CCS), Let's Encrypt ACME, CVE patch management, CIS hardening, and PDF compliance reporting.</Description>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="MicronIISSSLManager.app.ico" />

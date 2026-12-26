@@ -173,7 +173,7 @@ public sealed class ScheduledAuditDialog : Form
         try
         {
             var payload = CliAuditRunner.BuildWebhookPayload(Environment.MachineName, 0, 1, 0, 0,
-                [new Models.HealthFinding { Severity = "Warning", Category = "Test Alert", Target = Environment.MachineName, Message = "Sample webhook alert from MICRO-ISS-Manager." }]);
+                [new Models.HealthFinding { Severity = "Warning", Category = "Test Alert", Target = Environment.MachineName, Message = $"Sample webhook alert from {AppInfo.ProductName}." }]);
             var ok = await CliAuditRunner.PostWebhookAsync(url, payload);
             MessageBox.Show(
                 this,

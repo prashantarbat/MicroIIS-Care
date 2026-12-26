@@ -100,7 +100,7 @@ public static class ReportExportService
         sb.AppendLine("@media print{body{margin:8px;background:#fff}.toolbar{display:none}tr.hidden{display:table-row}}");
         sb.AppendLine("</style></head><body>");
 
-        sb.AppendLine("<h1>MICRO-ISS-Manager — Diagnostic &amp; Compliance Report</h1>");
+        sb.AppendLine($"<h1>{AppInfo.ProductName} — Diagnostic &amp; Compliance Report</h1>");
         sb.AppendLine($"<div class=\"meta\">Server: <b>{Enc(data.MachineName)}</b> &nbsp;|&nbsp; Generated: <b>{data.GeneratedLocal:yyyy-MM-dd HH:mm:ss}</b> &nbsp;|&nbsp; CCS: <b>{Enc(data.Ccs.Availability.ToString())}</b></div>");
 
         var dueCount = data.Renewals.Count(r => r.Due == "Yes");

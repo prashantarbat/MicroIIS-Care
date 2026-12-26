@@ -480,7 +480,7 @@ public static class PdfReportService
                     input.Snapshot.MachineName,
                     cleanMsg,
                     "May affect HTTPS trust, browser compatibility, or server security.",
-                    "Open MICRO-ISS-Manager -> Click 'Fix a Problem Step by Step' or inspect the affected tab listed above."));
+                    "Open MicroIIS-Care -> Click 'Fix a Problem Step by Step' or inspect the affected tab listed above."));
             }
         }
 
@@ -496,39 +496,39 @@ public static class PdfReportService
         {
             FindingActionKind.AssignCertificate => (
                 "Visitors connecting over HTTPS may see a browser certificate error or failed handshake.",
-                "In MICRO-ISS-Manager: Home -> '1. Add a Certificate' (choose .pfx or 'Get free Let's Encrypt cert'), select this website, apply, and verify live TLS."),
+                "In MicroIIS-Care: Home -> '1. Add a Certificate' (choose .pfx or 'Get free Let's Encrypt cert'), select this website, apply, and verify live TLS."),
             FindingActionKind.SyncHttpSys => (
                 "Windows kernel HTTP.sys serves a different certificate than what IIS configuration expects.",
-                "In MICRO-ISS-Manager: open 'What visitors see (HTTP.sys)' -> pick this row -> click 'Sync HTTP.sys mapping' (runs natives httpapi.dll update)."),
+                "In MicroIIS-Care: open 'What visitors see (HTTP.sys)' -> pick this row -> click 'Sync HTTP.sys mapping' (runs natives httpapi.dll update)."),
             FindingActionKind.RemoveOrphanMapping => (
                 "Stale kernel SSL mappings can hijack ports or confuse troubleshooting.",
-                "In MICRO-ISS-Manager: open 'What visitors see (HTTP.sys)' -> select the orphan row -> click 'Delete orphan mapping'."),
+                "In MicroIIS-Care: open 'What visitors see (HTTP.sys)' -> select the orphan row -> click 'Delete orphan mapping'."),
             FindingActionKind.ConfigureCcs or FindingActionKind.FixCcsStoreFile => (
                 "The Central Certificate Store cannot serve a valid <host>.pfx matching this binding.",
-                "In MICRO-ISS-Manager: open 'Shared folder (CCS)' -> check folder status / fix filename ('Fix selected name') or import/renew the host .pfx file."),
+                "In MicroIIS-Care: open 'Shared folder (CCS)' -> check folder status / fix filename ('Fix selected name') or import/renew the host .pfx file."),
             FindingActionKind.ProbeTls => (
                 "The live HTTPS endpoint either did not respond, failed TLS validation, or differs from IIS settings.",
                 "Run 'Test websites now' (or View -> 'Check External Reachability') to confirm DNS, firewall port 443, and served certificate."),
             FindingActionKind.AuditTlsProtocols or FindingActionKind.HardenTls => (
                 "Deprecated SSL/TLS 1.0/1.1 protocols or weak ciphers expose connections to known downgrade attacks.",
-                "In MICRO-ISS-Manager: Home -> '6. Protect This Server' (Recommended Server Security Pack) or View -> 'Harden TLS (SCHANNEL)', then restart W3SVC/Windows."),
+                "In MicroIIS-Care: Home -> '6. Protect This Server' (Recommended Server Security Pack) or View -> 'Harden TLS (SCHANNEL)', then restart W3SVC/Windows."),
             FindingActionKind.OpenHttpCoverage => (
                 "Plain HTTP traffic is not encrypted; logins, cookies, or visitors can be intercepted.",
-                "In MICRO-ISS-Manager: Home -> click 'Turn On HTTPS' on the HTTP-only website card, or open 'Unsafe web addresses' -> 'Apply HSTS / Redirect'."),
+                "In MicroIIS-Care: Home -> click 'Turn On HTTPS' on the HTTP-only website card, or open 'Unsafe web addresses' -> 'Apply HSTS / Redirect'."),
             FindingActionKind.OpenCisChecklist => (
                 "IIS configuration allows legacy headers, TRACE, directory listing, or oversized URLs.",
-                "In MICRO-ISS-Manager: click top bar 'CIS IIS Checklist' (or Home -> '6. Protect This Server') -> apply recommended CIS IIS 10 controls."),
+                "In MicroIIS-Care: click top bar 'CIS IIS Checklist' (or Home -> '6. Protect This Server') -> apply recommended CIS IIS 10 controls."),
             FindingActionKind.OpenIisPatchCheck => (
                 "Known IIS / HTTP.sys security vulnerabilities are unpatched on this Windows build.",
-                "In MICRO-ISS-Manager: click the top 'IIS Security Patches' hero card -> 'Install / Force Patches' -> 'Install Missing IIS Fixes' (and restart if prompted)."),
+                "In MicroIIS-Care: click the top 'IIS Security Patches' hero card -> 'Install / Force Patches' -> 'Install Missing IIS Fixes' (and restart if prompted)."),
             FindingActionKind.RepairPrivateKeyAcl => (
                 "IIS / Application Pool accounts cannot read the certificate's private key file, causing TLS handshake failures.",
-                "In MICRO-ISS-Manager: double-click this finding (or open Certificate Details) -> click 'Grant IIS Key Read Access'."),
+                "In MicroIIS-Care: double-click this finding (or open Certificate Details) -> click 'Grant IIS Key Read Access'."),
             _ => (
                 "This configuration diverges from recommended IIS HTTPS hygiene.",
                 string.IsNullOrWhiteSpace(f.ActionLabel)
                     ? "Open 'Problems' (F8) and double-click this finding to jump straight to the recommended remediation screen."
-                    : $"Next step in MICRO-ISS-Manager: {f.ActionLabel}.")
+                    : $"Next step in MicroIIS-Care: {f.ActionLabel}.")
         };
 
     internal static int ComputeHealthScore(int critical, int warnings, int missingPatches, int dueRenewals, int httpSysIssues)
@@ -617,8 +617,8 @@ public static class PdfReportService
             // Navy rounded-feel banner at top of Page 1
             FillRect(Margin, _y, ContentWidth, 64, PdfPalette.DarkNavy);
             var heroTitle = string.IsNullOrWhiteSpace(_organizationName)
-                ? "MICRO-ISS-Manager  V" + AppInfo.Version
-                : $"{_organizationName}  --  MICRO-ISS-Manager V{AppInfo.Version}";
+                ? $"{AppInfo.ProductName}  V{AppInfo.Version}"
+                : $"{_organizationName}  --  {AppInfo.ProductName} V{AppInfo.Version}";
             DrawText(TruncateToWidth(heroTitle, 16, ContentWidth - 116), Margin + 14, _y + 22, 16, bold: true, PdfPalette.White);
             DrawText("IIS SSL, Certificate & Server Security Audit Report", Margin + 14, _y + 39, 10, bold: false, PdfPalette.LightBlueText);
             DrawText(
@@ -873,8 +873,8 @@ public static class PdfReportService
                 if (i > 0)
                 {
                     var hdr = string.IsNullOrWhiteSpace(_organizationName)
-                        ? $"MICRO-ISS-Manager V{AppInfo.Version} -- {_machineName}"
-                        : $"{_organizationName} | MICRO-ISS-Manager V{AppInfo.Version} -- {_machineName}";
+                        ? $"{AppInfo.ProductName} V{AppInfo.Version} -- {_machineName}"
+                        : $"{_organizationName} | {AppInfo.ProductName} V{AppInfo.Version} -- {_machineName}";
                     AppendText(p, TruncateToWidth(hdr, 8.0, ContentWidth), Margin, 24, 8.0, bold: true, PdfPalette.MutedText);
                     AppendLine(p, Margin, 29, Margin + ContentWidth, 29, PdfPalette.Border, 0.6);
                 }
@@ -1109,7 +1109,7 @@ public static class PdfReportService
             WriteAscii("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n");
 
             StartObj(5);
-            WriteAscii($"<< /Title ({EscapePdfString($"IIS SSL Security Report - {machineName}")}) /Producer (MICRO-ISS-Manager V{AppInfo.Version}) >>\nendobj\n");
+            WriteAscii($"<< /Title ({EscapePdfString($"IIS SSL Security Report - {machineName}")}) /Producer ({AppInfo.ProductName} V{AppInfo.Version}) >>\nendobj\n");
 
             for (var i = 0; i < pageStreams.Count; i++)
             {

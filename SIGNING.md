@@ -1,6 +1,6 @@
 # Publish & Authenticode Signing Guide
 
-This guide explains how `MICRO-ISS-Manager.exe` is published as a single-file executable, why signing requires a valid enterprise Code Signing certificate with a readable private key, and how to sign the binary before deploying to production IIS servers.
+This guide explains how `MicroIIS-Care.exe` is published as a single-file executable, why signing requires a valid enterprise Code Signing certificate with a readable private key, and how to sign the binary before deploying to production IIS servers.
 
 ---
 
@@ -14,7 +14,7 @@ This guide explains how `MICRO-ISS-Manager.exe` is published as a single-file ex
 Running `Scripts\Publish-And-Sign.cmd` without signing flags produces a ready-to-run binary at:
 
 ```text
-publish\MICRO-ISS-Manager.exe
+publish\MicroIIS-Care.exe
 ```
 
 ---
@@ -77,7 +77,7 @@ Scripts\Publish-And-Sign.cmd --sign-only --pfx D:\Certs\company-codesign.pfx --n
 After signing completes, `Publish-And-Sign.cmd` verifies the executable automatically via `signtool.exe verify /pa`, or you can verify manually anytime:
 
 ```cmd
-signtool.exe verify /pa .\publish\MICRO-ISS-Manager.exe
+signtool.exe verify /pa .\publish\MicroIIS-Care.exe
 ```
 
 A production-ready binary reports `Successfully verified`.
@@ -86,7 +86,7 @@ A production-ready binary reports `Successfully verified`.
 
 ## 5. Optional: Lab-Only Self-Signed Certificate Test
 
-If you want to test the signing workflow in an isolated lab before receiving an enterprise PKI certificate, create a `.pfx` in **MICRO-ISS-Manager → View → Create Self-Signed Certificate…** (or export one) and sign via:
+If you want to test the signing workflow in an isolated lab before receiving an enterprise PKI certificate, create a `.pfx` in **MicroIIS-Care → View → Create Self-Signed Certificate…** (or export one) and sign via:
 
 ```cmd
 Scripts\Publish-And-Sign.cmd --sign-only --pfx C:\Temp\lab-sign.pfx --no-timestamp

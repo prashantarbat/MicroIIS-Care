@@ -50,7 +50,7 @@ public sealed class HelpDialog : Form
     {
         _allTopics = BuildTopics(settings.Normalized());
 
-        Text = $"MICRO-ISS-Manager — Help & Documentation (V{AppInfo.Version})";
+        Text = $"{AppInfo.ProductName} — Help & Documentation (V{AppInfo.Version})";
         GridHelper.ApplyAppIcon(this);
         Width = 1080;
         Height = 720;
@@ -290,24 +290,21 @@ public sealed class HelpDialog : Form
         new(
             HelpTopicKey.Overview,
             "1. Overview & Quick Start",
-            $"Architecture, design goals, and daily workflow for MICRO-ISS-Manager V{AppInfo.Version}.",
+            $"Architecture, design goals, and daily workflow for {AppInfo.ProductName} V{AppInfo.Version}.",
             [
                 new("Purpose",
-                    "MICRO-ISS-Manager is a standalone Windows administration tool for local IIS 10 HTTPS infrastructure. Unlike the basic IIS Manager bindings screen, it correlates three layers side by side:\n" +
+                    $"{AppInfo.ProductName} is a standalone pure-C# Windows administration suite for IIS 10 HTTPS infrastructure, CVE security patching, and SSL hygiene. Unlike basic IIS Manager, it correlates:\n" +
                     "• IIS configuration (applicationHost.config via Microsoft.Web.Administration)\n" +
-                    "• HTTP.sys kernel SSL registration (netsh http show sslcert and SslCcsBindingInfo registry hints)\n" +
-                    "• Real-world TLS delivery (live SNI loopback/local IP TLS probe) and Central Certificate Store (CCS) store files."),
+                    "• HTTP.sys kernel SSL registration (netsh http show sslcert, native httpapi.dll, and SslCcsBindingInfo)\n" +
+                    "• Live SNI TLS delivery, per-node backend farm checks, DNS CAA / OCSP stapling, and Central Certificate Store (CCS) files."),
                 new("Typical Quick-Start Workflow",
-                    "1. MICRON checks whether IIS is installed before scanning. If it is not detected, install the IIS Web Server role and management components, then select Refresh IIS.\n" +
-                    "2. Start on Overview and wait for the first server check to finish.\n" +
-                    "3. Review the health summary and open Findings to see critical issues first and their recommended next steps.\n" +
-                    "4. Use Check server setup if IIS, permissions, backups, or renewal handoff are not ready.\n" +
-                    "5. Review Renewals or use Verify TLS now to check what clients receive.\n" +
-                    "6. Before changing IIS, HTTP.sys, certificates, or the Central Store, review the plan and confirmation. MICRON creates backups where applicable.\n" +
-                    "7. Administrator access is requested when an action needs it. After accepting the prompt, MICRON restores the active tab and selected binding when possible.\n" +
-                    "8. Use Export Report… to save an HTML, CSV, or JSON audit snapshot."),
+                    "1. MicroIIS-Care checks whether IIS is installed before scanning. If it is not detected, install the IIS Web Server role and management components, then select Check websites.\n" +
+                    "2. Start on Home, inspect the 0–100 Health Score, IIS Security Patches card, and website cards.\n" +
+                    "3. Use Fix a Problem Step by Step (F2) or Auto-Pilot Batch Fix to repair ACLs, bindings, HTTP→HTTPS redirects, and safe CIS controls.\n" +
+                    "4. Request free public certificates via Let's Encrypt / ACME (HTTP-01 or DNS-01) or run Batch Handoff renewals.\n" +
+                    "5. Export executive PDF compliance & fix reports (Ctrl+E) or portable Website Snapshots (.zip) with full SHA-256 verification."),
                 new("Important Scope Note",
-                    "This tool manages local certificates, IIS bindings, HTTP.sys mappings, CCS settings/files, pre-staged handoff renewals, and website content relocation. It does NOT connect to the public internet, request ACME/Let's Encrypt certificates, or modify applicationHost.config via blind full-file restores.")
+                    "Online calls occur only when explicitly checking Microsoft IIS security update feeds, requesting ACME/Let's Encrypt certificates, running online CRL/OCSP checks, or querying DNS CAA records; air-gapped offline .msu/feed and snapshot workflows work completely offline.")
             ]),
 
         new(
@@ -588,8 +585,8 @@ public sealed class HelpDialog : Form
                     "• Visual Website Cards, 'Turn On HTTPS…' on HTTP-only sites, and Home quick actions for ACME, Reachability, and Recommended Server Security Pack.\n" +
                     "• 'IT Pro View' toggle (top bar): Unlocks the full MenuStrip, Certificates tab, Advanced tools (HTTP.sys, Shared Folder/CCS, HTTP Coverage, Web Farm), CIS IIS 10 Checklist scorecard, Automatic Daily Audits scheduler, and Diagnostics Bundle (.zip) export."),
                 new("Headless CLI Audit Mode (Task Scheduler / CI)",
-                    "Run MICRO-ISS-Manager.exe headlessly without launching the desktop UI (or configure automatically from View → Automatic Daily Audits…):\n" +
-                    "  MICRO-ISS-Manager.exe --audit [--renew-acme] [--tls] [--tls-audit] [--export report.zip] [--window 30] [--fail-on-warn]\n\n" +
+                    "Run MicroIIS-Care.exe headlessly without launching the desktop UI (or configure automatically from View → Automatic Daily Audits…):\n" +
+                    "  MicroIIS-Care.exe --audit [--renew-acme] [--renew-handoff] [--tls] [--tls-audit] [--export report.pdf] [--window 30] [--fail-on-warn]\n\n" +
                     "Flags:\n" +
                     "  --audit           Runs IIS/HTTP.sys/CCS/Renewal/Patch discovery & prints Findings summary\n" +
                     "  --renew-acme      Auto-renews managed Let's Encrypt certificates within the renewal window\n" +

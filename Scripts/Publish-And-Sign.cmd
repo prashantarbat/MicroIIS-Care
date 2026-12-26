@@ -43,7 +43,7 @@ if "%SIGN_ONLY%"=="0" (
     if errorlevel 1 exit /b %errorlevel%
 )
 
-set "EXE_PATH=%OUTDIR%\MICRO-ISS-Manager.exe"
+set "EXE_PATH=%OUTDIR%\MicroIIS-Care.exe"
 if not exist "%EXE_PATH%" (
     echo ERROR: Published executable not found at "%EXE_PATH%".
     exit /b 1

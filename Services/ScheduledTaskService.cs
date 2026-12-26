@@ -38,11 +38,12 @@ internal interface IScheduledTaskBackend
 
 /// <summary>
 /// Pure C# Windows Task Scheduler COM (<c>Schedule.Service</c>) manager for scheduling headless
-/// <c>MICRO-ISS-Manager.exe --audit</c> compliance checks without PowerShell or schtasks scripts.
+/// <c>MicroIIS-Care.exe --audit</c> compliance checks without PowerShell or schtasks scripts.
 /// </summary>
 public sealed class ScheduledTaskService
 {
-    public const string DefaultTaskName = "MICRO-ISS-Manager Daily SSL Audit";
+    public const string DefaultTaskName = "MicroIIS-Care Daily SSL Audit";
+    internal const string LegacyTaskName = "MICRO-ISS-Manager Daily SSL Audit";
 
     private readonly IScheduledTaskBackend _backend;
 
@@ -132,14 +133,23 @@ public sealed class ScheduledTaskService
         return (includeTls, includeAudit, renewAcme, failOnWarn, webhook, exportDir, keepDays, renewHandoff, webhookDigest);
     }
 
-    public ScheduledAuditStatus Inspect(string taskName = DefaultTaskName) =>
-        _backend.Inspect(taskName);
+    public ScheduledAuditStatus Inspect(string taskName = DefaultTaskName)
+    {
+        var current = _backend.Inspect(taskName);
+        if (!current.Exists && string.Equals(taskName, DefaultTaskName, StringComparison.Ordinal))
+        {
+            var legacy = _backend.Inspect(LegacyTaskName);
+            if (legacy.Exists)
+                return legacy;
+        }
+        return current;
+    }
 
     public (bool Ok, string Error) Save(ScheduledAuditConfig config, string? executablePath = null, string taskName = DefaultTaskName)
     {
         var exe = executablePath ?? Environment.ProcessPath ?? "";
         if (string.IsNullOrWhiteSpace(exe))
-            return (false, "Could not locate MICRO-ISS-Manager.exe on disk.");
+            return (false, "Could not locate MicroIIS-Care.exe on disk.");
 
         if (!string.IsNullOrWhiteSpace(config.WebhookUrl))
         {
@@ -227,7 +237,7 @@ internal sealed class ComTaskSchedulerBackend : IScheduledTaskBackend
             var definition = Invoke(service, "NewTask", 0);
 
             var regInfo = GetProp(definition, "RegistrationInfo");
-            SetProp(regInfo, "Description", "Automated IIS SSL, certificate expiry, and security patch audit by MICRO-ISS-Manager.");
+            SetProp(regInfo, "Description", "Automated IIS SSL, certificate expiry, and security patch audit by MicroIIS-Care.");
 
             var principal = GetProp(definition, "Principal");
             SetProp(principal, "UserId", "SYSTEM");

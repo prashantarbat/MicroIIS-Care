@@ -125,7 +125,7 @@ public sealed partial class MainForm : Form
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
 
-        Text = $"MICRO-ISS-Manager — V{AppInfo.Version}";
+        Text = $"{AppInfo.ProductName} — V{AppInfo.Version}";
         GridHelper.ApplyAppIcon(this);
         Width = 1400;
         Height = 820;
@@ -136,7 +136,7 @@ public sealed partial class MainForm : Form
             if (_siteMigrationBusy)
             {
                 e.Cancel = true;
-                Refuse("Wait for the website migration to finish before closing MICRO-ISS-Manager.", "Website migration in progress");
+                Refuse("Wait for the website migration to finish before closing MicroIIS-Care.", "Website migration in progress");
                 return;
             }
 
@@ -145,7 +145,7 @@ public sealed partial class MainForm : Form
                 e.Cancel = true;
                 ConfigureTrayMonitor();
                 Hide();
-                _trayIcon?.ShowBalloonTip(3500, "MICRO-ISS-Manager", "Still monitoring certificates & IIS security updates in the tray. Double-click to open or right-click Exit.", ToolTipIcon.Info);
+                _trayIcon?.ShowBalloonTip(3500, AppInfo.ProductName, "Still monitoring certificates & IIS security updates in the tray. Double-click to open or right-click Exit.", ToolTipIcon.Info);
             }
         };
 
@@ -479,7 +479,7 @@ public sealed partial class MainForm : Form
         helpMenu.DropDownItems.Add(MakeMenuItem("&Troubleshooting && Known Limitations", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Troubleshooting)));
         helpMenu.DropDownItems.Add(MakeMenuItem("&Keyboard Shortcuts && UI Tips", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Shortcuts)));
         helpMenu.DropDownItems.Add(new ToolStripSeparator());
-        helpMenu.DropDownItems.Add(MakeMenuItem("&About MICRO-ISS-Manager…", Keys.None, (_, _) => ShowAbout()));
+        helpMenu.DropDownItems.Add(MakeMenuItem("&About MicroIIS-Care…", Keys.None, (_, _) => ShowAbout()));
 
         menu.Items.AddRange([fileMenu, viewMenu, helpMenu]);
         return menu;
@@ -1335,7 +1335,7 @@ public sealed partial class MainForm : Form
         if (IsAdministrator()) return true;
         if (MessageBox.Show(
                 this,
-                "This operation requires Administrator privileges. Relaunch MICRO-ISS-Manager as Administrator now?",
+                "This operation requires Administrator privileges. Relaunch MicroIIS-Care as Administrator now?",
                 "Administrator required",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning) == DialogResult.Yes)
@@ -1608,7 +1608,7 @@ public sealed partial class MainForm : Form
         SaveAndExportReport(
             "Export PDF audit & fix report",
             "PDF Compliance & Fix Report (*.pdf)|*.pdf",
-            $"MICRO-ISS-Audit-Report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf");
+            $"MicroIIS-Care-Audit-Report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf");
 
     private void ExportReport() =>
         SaveAndExportReport(
@@ -1705,8 +1705,8 @@ public sealed partial class MainForm : Form
                 : "Export compliance & diagnostics bundle (.zip)",
             Filter = "ZIP Archive (*.zip)|*.zip",
             FileName = anonymizeForSupport
-                ? $"MICRO-ISS-Support-Sanitized-{DateTime.Now:yyyyMMdd-HHmm}.zip"
-                : $"MICRO-ISS-Diagnostics-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+                ? $"MicroIIS-Care-Support-Sanitized-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+                : $"MicroIIS-Care-Diagnostics-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
         };
 
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -1750,7 +1750,7 @@ public sealed partial class MainForm : Form
             !Confirm(
                 "Preserve and replace unreadable settings?",
                 $"{_settingsLoadWarning}{Environment.NewLine}{Environment.NewLine}" +
-                "Saving will preserve a copy of the unreadable file before replacing it. If MICRO-ISS-Manager cannot preserve it, the save will be refused. Continue?"))
+                "Saving will preserve a copy of the unreadable file before replacing it. If MicroIIS-Care cannot preserve it, the save will be refused. Continue?"))
         {
             return;
         }
@@ -1791,7 +1791,7 @@ public sealed partial class MainForm : Form
         if (_trayIcon is null)
         {
             var menu = new ContextMenuStrip();
-            menu.Items.Add("Open MICRO-ISS-Manager", null, (_, _) =>
+            menu.Items.Add("Open MicroIIS-Care", null, (_, _) =>
             {
                 Show();
                 WindowState = FormWindowState.Normal;
@@ -1811,7 +1811,7 @@ public sealed partial class MainForm : Form
 
             _trayIcon = new NotifyIcon
             {
-                Text = $"MICRO-ISS-Manager V{AppInfo.Version}",
+                Text = $"{AppInfo.ProductName} V{AppInfo.Version}",
                 Icon = Icon ?? SystemIcons.Shield,
                 ContextMenuStrip = menu
             };
@@ -1840,7 +1840,7 @@ public sealed partial class MainForm : Form
         {
             _trayIcon.ShowBalloonTip(
                 5000,
-                "MICRO-ISS-Manager Alert",
+                $"{AppInfo.ProductName} Alert",
                 $"{crit} urgent SSL or IIS security issue(s) need attention. Double-click to inspect.",
                 ToolTipIcon.Warning);
         }

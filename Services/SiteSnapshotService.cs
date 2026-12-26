@@ -191,7 +191,7 @@ public static class SiteSnapshotService
                 }
 
                 var instructions = new StringBuilder();
-                instructions.AppendLine($"MICRO-ISS-Manager Portable Website Snapshot — {spec.SiteName}");
+                instructions.AppendLine($"{AppInfo.ProductName} Portable Website Snapshot — {spec.SiteName}");
                 instructions.AppendLine($"Captured UTC: {spec.CapturedUtc:O} from {spec.MachineName}");
                 instructions.AppendLine($"AppPool: {spec.AppPoolName} (Runtime={spec.ManagedRuntimeVersion}, Pipeline={spec.ManagedPipelineMode})");
                 instructions.AppendLine($"Original Physical Path: {spec.PhysicalPath}");
@@ -202,7 +202,7 @@ public static class SiteSnapshotService
                 instructions.AppendLine();
                 instructions.AppendLine("Restore / Clone Steps on Destination Server:");
                 instructions.AppendLine("  1. Extract content/ to the destination website folder (verify SHA-256 against content-hashes.csv).");
-                instructions.AppendLine("  2. Import any .pfx in certificates/ via MICRO-ISS-Manager -> 3-Step Certificate Wizard.");
+                instructions.AppendLine($"  2. Import any .pfx in certificates/ via {AppInfo.ProductName} -> 3-Step Certificate Wizard.");
                 instructions.AppendLine("  3. Create matching site/bindings in IIS and attach the certificate cleanly.");
                 AddTextEntry(archive, "RESTORE-INSTRUCTIONS.txt", instructions.ToString());
             }

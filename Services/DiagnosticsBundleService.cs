@@ -127,7 +127,7 @@ public static class DiagnosticsBundleService
             }
 
             var manifest = new StringBuilder();
-            manifest.AppendLine($"Product: MICRO-ISS-Manager V{AppInfo.Version}");
+            manifest.AppendLine($"Product: {AppInfo.ProductName} V{AppInfo.Version}");
             manifest.AppendLine($"Server: {exportSnapshot.MachineName}");
             manifest.AppendLine($"GeneratedLocal: {exportSnapshot.GeneratedLocal:yyyy-MM-dd HH:mm:ss zzz}");
             manifest.AppendLine($"IncludedFiles: {string.Join(", ", included)}");

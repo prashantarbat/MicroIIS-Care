@@ -28,7 +28,7 @@ public sealed class MainFormSmokeTests
                 Application.EnableVisualStyles();
                 using var form = new MainForm();
                 Assert.Equal("0.1.0", MicronIISSSLManager.Services.AppInfo.Version);
-                Assert.StartsWith("MICRO-ISS-Manager — V0.1.0", form.Text, StringComparison.Ordinal);
+                Assert.StartsWith("MicroIIS-Care — V0.1.0", form.Text, StringComparison.Ordinal);
                 var flags = BindingFlags.NonPublic | BindingFlags.Instance;
                 form.GetType().GetField("_iisPreflightWarningShown", flags)?.SetValue(form, true);
                 _ = form.Handle;
@@ -155,6 +155,35 @@ public sealed class MainFormSmokeTests
 
                 using var settingsDlg = new SettingsDialog(new MicronIISSSLManager.Services.AppSettings());
                 _ = settingsDlg.Handle;
+
+                using var aboutDlg = new AboutDialog(new MicronIISSSLManager.Services.AppSettings(), isAdministrator: false);
+                _ = aboutDlg.Handle;
+                Assert.Contains("MicroIIS-Care", aboutDlg.Text, StringComparison.Ordinal);
+
+                using var helpDlg = new HelpDialog(new MicronIISSSLManager.Services.AppSettings());
+                _ = helpDlg.Handle;
+                Assert.Contains("MicroIIS-Care", helpDlg.Text, StringComparison.Ordinal);
+
+                using var batchFixDlg = new BatchFixWizardDialog(
+                    false,
+                    new MicronIISSSLManager.Services.IisService(),
+                    new MicronIISSSLManager.Services.BackupService(),
+                    [], [], [], [], null, 95);
+                _ = batchFixDlg.Handle;
+
+                using var canaryDlg = new CanaryRollbackDialog("Smoke check", () => Task.FromResult((true, "OK")), countdownSeconds: 30);
+                _ = canaryDlg.Handle;
+
+                using var restoreSnapDlg = new SiteSnapshotRestoreDialog(new MicronIISSSLManager.Services.BackupService(), isAdministrator: false);
+                _ = restoreSnapDlg.Handle;
+
+                using var logViewerDlg = new AppLogViewerDialog();
+                _ = logViewerDlg.Handle;
+
+                using var roadmapDlg = new ExpiryRoadmapDialog([
+                    new RenewalRow { SiteName = "Shop", HostName = "shop.example", SortRank = 1, SortDays = 14 }
+                ]);
+                _ = roadmapDlg.Handle;
 
                 using var partialChainDetails = new CertificateDetailsDialog(new MicronIISSSLManager.Services.CertificateDetails(
                     "LocalMachine\\My", "CN=shop.example", "CN=Test Int CA", "CCDD", "02",

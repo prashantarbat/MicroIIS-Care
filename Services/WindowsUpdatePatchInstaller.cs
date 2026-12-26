@@ -44,7 +44,7 @@ internal interface IWindowsUpdateSession
 /// <summary>
 /// Pure C# Windows Update Agent (WUA COM <c>Microsoft.Update.Session</c>) and offline
 /// <c>wusa.exe</c> installer so security patches can be installed or forced directly from
-/// MICRO-ISS-Manager without PowerShell.
+/// MicroIIS-Care without PowerShell.
 /// </summary>
 public sealed partial class WindowsUpdatePatchInstaller
 {
@@ -130,7 +130,7 @@ public sealed partial class WindowsUpdatePatchInstaller
                 0,
                 "Administrator permission is needed to install Windows updates.",
                 Array.Empty<string>(),
-                "Run MICRO-ISS-Manager as Administrator first.");
+                "Run MicroIIS-Care as Administrator first.");
         }
 
         try
@@ -299,7 +299,7 @@ public sealed partial class WindowsUpdatePatchInstaller
                 0,
                 "Administrator permission is needed to install a Windows update package (.msu).",
                 Array.Empty<string>(),
-                "Run MICRO-ISS-Manager as Administrator first.");
+                "Run MicroIIS-Care as Administrator first.");
         }
 
         if (string.IsNullOrWhiteSpace(msuPath) || !File.Exists(msuPath))
@@ -401,7 +401,7 @@ public sealed partial class WindowsUpdatePatchInstaller
                 false, false, 0, 0, 0,
                 "Administrator permission is needed to install offline update packages (.msu).",
                 Array.Empty<string>(),
-                "Run MICRO-ISS-Manager as Administrator first.");
+                "Run MicroIIS-Care as Administrator first.");
         }
 
         var files = msuFiles.Where(f => !string.IsNullOrWhiteSpace(f) && File.Exists(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();

@@ -3,7 +3,7 @@ using MicronIISSSLManager.Services;
 namespace MicronIISSSLManager.UI;
 
 /// <summary>
-/// Built-in viewer for MICRO-ISS-Manager daily application/crash logs so operators never need to
+/// Built-in viewer for MicroIIS-Care daily application/crash logs so operators never need to
 /// hunt for <c>%ProgramData%\MICRON\IIS-SSL-Manager\logs</c> manually.
 /// </summary>
 public sealed class AppLogViewerDialog : Form
@@ -33,7 +33,7 @@ public sealed class AppLogViewerDialog : Form
 
         var header = GridHelper.CreatePageHeader(
             "Application error & startup logs",
-            "Read daily diagnostic logs stored locally by MICRO-ISS-Manager without browsing hidden system folders.");
+            $"Read daily diagnostic logs stored locally by {AppInfo.ProductName} without browsing hidden system folders.");
 
         var refreshBtn = new Button { Text = "Refresh" };
         var copyBtn = new Button { Text = "Copy Log" };

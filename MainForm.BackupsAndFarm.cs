@@ -487,7 +487,7 @@ public sealed partial class MainForm
         {
             Title = "Save multi-server farm PDF compliance report",
             Filter = "PDF Compliance Report (*.pdf)|*.pdf",
-            FileName = $"MICRO-ISS-Farm-Report-{DateTime.Now:yyyyMMdd-HHmm}.pdf"
+            FileName = $"MicroIIS-Care-Farm-Report-{DateTime.Now:yyyyMMdd-HHmm}.pdf"
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
@@ -500,7 +500,7 @@ public sealed partial class MainForm
         if (_farmBusy) return;
         if (!IsAdministrator())
         {
-            Notify("Please run MICRO-ISS-Manager as Administrator before updating farm certificates.", "Administrator required");
+            Notify("Please run MicroIIS-Care as Administrator before updating farm certificates.", "Administrator required");
             return;
         }
 

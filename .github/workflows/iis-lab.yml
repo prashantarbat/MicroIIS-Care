@@ -88,8 +88,8 @@ jobs:
       - name: Upload portable executable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MICRO-ISS-Manager-win-x64
-          path: publish-win-x64\MICRO-ISS-Manager.exe
+          name: MicroIIS-Care-win-x64
+          path: publish-win-x64\MicroIIS-Care.exe
 
   iis-lab:
     runs-on: [self-hosted, windows, iis-lab]

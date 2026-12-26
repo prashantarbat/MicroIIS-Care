@@ -27,7 +27,7 @@ internal static partial class Program
                 ApplicationConfiguration.Initialize();
                 MessageBox.Show(
                     $"The saved window context could not be restored: {ex.Message}",
-                    "MICRO-ISS-Manager",
+                    AppInfo.ProductName,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
                 return 1;
@@ -50,10 +50,10 @@ internal static partial class Program
             }
         }
 
-        using var singleMutex = new Mutex(initiallyOwned: true, @"Local\MICRO_ISS_Manager_SingleInstance", out var createdNew);
+        using var singleMutex = new Mutex(initiallyOwned: true, @"Local\MicroIIS_Care_SingleInstance", out var createdNew);
         if (!createdNew)
         {
-            if (EventWaitHandle.TryOpenExisting(@"Local\MICRO_ISS_Manager_Wakeup", out var wake))
+            if (EventWaitHandle.TryOpenExisting(@"Local\MicroIIS_Care_Wakeup", out var wake))
             {
                 using (wake)
                     wake.Set();
@@ -61,7 +61,7 @@ internal static partial class Program
             return 0;
         }
 
-        using var wakeupEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MICRO_ISS_Manager_Wakeup");
+        using var wakeupEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MicroIIS_Care_Wakeup");
 
         ApplicationConfiguration.Initialize();
         InstallCrashHandlers();
@@ -93,7 +93,7 @@ internal static partial class Program
         var detail = error?.Message ?? "Unknown error.";
         var where = log.Length > 0 ? $"\n\nLog file: {log}" : "";
         MessageBox.Show(
-            $"MICRO-ISS-Manager hit an error and will stay open.\n\n{detail}{where}",
+            $"{AppInfo.ProductName} hit an error and will stay open.\n\n{detail}{where}",
             "Unexpected error",
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
