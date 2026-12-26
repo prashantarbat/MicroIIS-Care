@@ -1,5 +1,9 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -797,6 +801,119 @@ public sealed partial class FarmInventoryService
         }
 
         return "Server TLS policy parity — " + string.Join("  |  ", notes);
+    }
+
+    public async Task<(int Checked, int Mismatches, int Failures)> ProbeFarmNodesDirectlyAsync(
+        IReadOnlyList<FarmBindingRow> rows,
+        CancellationToken cancellationToken = default)
+    {
+        var eligible = rows
+            .Where(r => !r.CertificateStatus.StartsWith("Query failed", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var tasks = eligible.Select(row => ProbeSingleNodeDirectlyAsync(row, cancellationToken));
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        var mismatches = results.Count(r => r.IsMismatch);
+        var failures = results.Count(r => !r.Connected);
+        return (eligible.Count, mismatches, failures);
+    }
+
+    private static async Task<(bool Connected, bool IsMismatch)> ProbeSingleNodeDirectlyAsync(
+        FarmBindingRow row,
+        CancellationToken cancellationToken)
+    {
+        var port = int.TryParse(ExtractPort(row.BindingInformation), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+                   parsed is > 0 and <= 65535
+            ? parsed
+            : 443;
+
+        var connectHost = IsLocalServer(row.ServerName) ? "127.0.0.1" : row.ServerName.Trim();
+        var sniHost = !string.IsNullOrWhiteSpace(row.HostName) ? row.HostName.Trim() : connectHost;
+
+        try
+        {
+            IPAddress[] addresses;
+            if (IPAddress.TryParse(connectHost, out var literalIp))
+            {
+                addresses = [literalIp];
+            }
+            else
+            {
+                addresses = await Dns.GetHostAddressesAsync(connectHost, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (addresses.Length == 0)
+            {
+                row.DirectTlsStatus = $"Failed — DNS could not resolve '{row.ServerName}'";
+                return (false, false);
+            }
+
+            using var tcp = new TcpClient(addresses[0].AddressFamily);
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                connectCts.CancelAfter(TimeSpan.FromSeconds(5));
+                await tcp.ConnectAsync(addresses[0], port, connectCts.Token).ConfigureAwait(false);
+            }
+
+            var presentedThumbprint = "";
+            var tlsProto = "";
+            var chainErrors = SslPolicyErrors.None;
+
+            using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false, (_, cert, _, errors) =>
+            {
+                chainErrors = errors;
+                if (cert is not null)
+                    presentedThumbprint = IisService.Normalize(cert.GetCertHashString());
+                return true; // Capture exact node certificate even if mismatched/expired so operator sees true drift.
+            });
+
+            using (var hsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                hsCts.CancelAfter(TimeSpan.FromSeconds(6));
+                var options = new SslClientAuthenticationOptions
+                {
+                    TargetHost = sniHost,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                };
+                await ssl.AuthenticateAsClientAsync(options, hsCts.Token).ConfigureAwait(false);
+                tlsProto = ssl.SslProtocol.ToString();
+                if (presentedThumbprint.Length == 0 && ssl.RemoteCertificate is not null)
+                    presentedThumbprint = IisService.Normalize(ssl.RemoteCertificate.GetCertHashString());
+            }
+
+            var verdict = FormatDirectNodeTlsVerdict(
+                presentedThumbprint,
+                row.CertificateThumbprint,
+                tlsProto,
+                chainErrors);
+            row.DirectTlsThumbprint = presentedThumbprint;
+            row.DirectTlsStatus = verdict.Status;
+            return (true, verdict.IsMismatch);
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException or IOException or AuthenticationException)
+        {
+            row.DirectTlsStatus = $"Failed ({connectHost}:{port}) — {ex.Message}";
+            return (false, false);
+        }
+    }
+
+    internal static (string Status, bool IsMismatch) FormatDirectNodeTlsVerdict(
+        string presentedThumbprint,
+        string expectedThumbprint,
+        string tlsProtocol,
+        SslPolicyErrors policyErrors)
+    {
+        var normPresented = IisService.Normalize(presentedThumbprint);
+        var normExpected = IisService.Normalize(expectedThumbprint);
+        var shortThumb = normPresented.Length > 8 ? normPresented[..8] + "…" : normPresented;
+
+        if (normExpected.Length > 0 && !string.Equals(normPresented, normExpected, StringComparison.OrdinalIgnoreCase))
+            return ($"NODE MISMATCH ({tlsProtocol}, served {shortThumb}, expected {(normExpected.Length > 8 ? normExpected[..8] + "…" : normExpected)})", true);
+
+        if (policyErrors != SslPolicyErrors.None)
+            return ($"Chain/Name warning ({tlsProtocol}, {policyErrors}, cert {shortThumb})", true);
+
+        return ($"OK ({tlsProtocol}, {shortThumb})", false);
     }
 
     private static string ReadProtocolEnabled(RegistryKey hklm, string protocol)

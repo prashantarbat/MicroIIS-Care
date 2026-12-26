@@ -1,6 +1,7 @@
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using MicronIISSSLManager.Models;
 
 namespace MicronIISSSLManager.Services;
@@ -203,5 +204,129 @@ public sealed class RenewalHandoffService
     {
         var name = Path.GetFileNameWithoutExtension(fileName).Trim().ToLowerInvariant();
         return name.Length == 0 ? "" : name.StartsWith("_.", StringComparison.Ordinal) ? "*." + name[2..] : name;
+    }
+
+    public static string DefaultVaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "MICRON",
+        "IIS-SSL-Manager",
+        "handoff-pfx-vault.dat");
+
+    public static (bool Ok, string Error) SaveHandoffPassword(SecureString password, string? vaultPath = null)
+    {
+        try
+        {
+            var plain = PfxFile.Reveal(password);
+            if (string.IsNullOrEmpty(plain))
+                return (false, "Enter a non-empty PFX password to save in the encrypted vault.");
+
+            var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), null, DataProtectionScope.LocalMachine);
+            var target = vaultPath ?? DefaultVaultPath;
+            var dir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllBytes(target, encrypted);
+            return (true, "");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not protect handoff password: {ex.Message}");
+        }
+    }
+
+    public static SecureString? LoadHandoffPassword(string? vaultPath = null)
+    {
+        var target = vaultPath ?? DefaultVaultPath;
+        if (!File.Exists(target)) return null;
+        try
+        {
+            var encrypted = File.ReadAllBytes(target);
+            var plain = Encoding.UTF8.GetString(ProtectedData.Unprotect(encrypted, null, DataProtectionScope.LocalMachine));
+            if (plain.Length == 0) return null;
+            var sec = new SecureString();
+            foreach (var ch in plain) sec.AppendChar(ch);
+            sec.MakeReadOnly();
+            return sec;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void ClearHandoffPassword(string? vaultPath = null)
+    {
+        var target = vaultPath ?? DefaultVaultPath;
+        if (File.Exists(target)) File.Delete(target);
+    }
+
+    public static (int Applied, int Failed, IReadOnlyList<string> Messages) ApplyDueHandoffRenewals(
+        string handoffFolder,
+        CcsState ccs,
+        IReadOnlyList<BindingRecord> bindings,
+        IReadOnlyList<RenewalRow> renewals,
+        BackupService backup,
+        Action<string>? log = null,
+        string? vaultPath = null)
+    {
+        var handoff = new RenewalHandoffService();
+        using var savedPwd = LoadHandoffPassword(vaultPath);
+        var provider = new HandoffFolderProvider(handoff, handoffFolder, savedPwd);
+        var runner = new RenewalRunService(backupService: backup);
+
+        var applied = 0;
+        var failed = 0;
+        var messages = new List<string>();
+
+        foreach (var row in renewals.Where(r => r.Due == "Yes"))
+        {
+            var plan = runner.Preview(row, ccs, provider, savedPwd);
+            if (!plan.Ready)
+                continue;
+
+            log?.Invoke($"Installing handoff PFX for {row.SiteName} ({row.HostName})…");
+            if (row.UsesCcs)
+            {
+                var commit = runner.Commit(row, ccs, provider, savedPwd);
+                if (commit.Ok)
+                {
+                    applied++;
+                    var m = $"Applied CCS handoff renewal for '{row.SiteName}' ({commit.FileName} -> {commit.Thumbprint}).";
+                    messages.Add(m);
+                    ChangeJournalService.Record("Handoff auto-renewal (CCS)", row.SiteName, m, "Automated --renew-handoff succeeded.", true);
+                }
+                else
+                {
+                    failed++;
+                    var err = $"FAILED handoff renewal for '{row.SiteName}': {commit.Result.Error}";
+                    messages.Add(err);
+                    ChangeJournalService.Record("Handoff auto-renewal (CCS)", row.SiteName, commit.Result.Error, "Automated --renew-handoff failed.", false);
+                }
+            }
+            else
+            {
+                var binding = bindings.FirstOrDefault(b =>
+                    string.Equals(b.SiteName, row.SiteName, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(b.BindingInformation, row.BindingInformation, StringComparison.OrdinalIgnoreCase));
+                if (binding is null) continue;
+
+                var localRes = runner.CommitLocal(row, ccs, provider, binding, savedPwd);
+                if (localRes.Ok)
+                {
+                    applied++;
+                    var m = $"Applied handoff renewal for '{row.SiteName}' ({localRes.Thumbprint}).";
+                    messages.Add(m);
+                    ChangeJournalService.Record("Handoff auto-renewal", row.SiteName, m, "Automated --renew-handoff succeeded.", true);
+                }
+                else
+                {
+                    failed++;
+                    var err = $"FAILED handoff renewal for '{row.SiteName}': {localRes.Error}";
+                    messages.Add(err);
+                    ChangeJournalService.Record("Handoff auto-renewal", row.SiteName, localRes.Error, "Automated --renew-handoff failed.", false);
+                }
+            }
+        }
+
+        return (applied, failed, messages);
     }
 }

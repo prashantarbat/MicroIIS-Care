@@ -15,6 +15,8 @@ public sealed class ExternalReachabilityDialog : Form
     private readonly Label _dnsLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
     private readonly Label _fwLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
     private readonly Label _tlsLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
+    private readonly Label _caaLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
+    private readonly Label _ocspLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
     private readonly IReadOnlyList<BindingRecord> _bindings;
 
     public ExternalReachabilityDialog(IReadOnlyList<BindingRecord> bindings, BindingRecord? initial = null)
@@ -74,17 +76,23 @@ public sealed class ExternalReachabilityDialog : Form
         _dnsLabel.Text = "1. DNS check: Waiting to run.";
         _fwLabel.Text = "2. Windows Firewall check: Waiting to run.";
         _tlsLabel.Text = "3. External TLS handshake: Waiting to run.";
+        _caaLabel.Text = "4. DNS CAA (Let's Encrypt check): Waiting to run.";
+        _ocspLabel.Text = "5. OCSP Stapling status: Waiting to run.";
         _dnsLabel.Margin = new Padding(0, 4, 0, 6);
         _fwLabel.Margin = new Padding(0, 4, 0, 6);
-        _tlsLabel.Margin = new Padding(0, 4, 0, 12);
+        _tlsLabel.Margin = new Padding(0, 4, 0, 6);
+        _caaLabel.Margin = new Padding(0, 4, 0, 6);
+        _ocspLabel.Margin = new Padding(0, 4, 0, 12);
 
         layout.Controls.Add(_dnsLabel, 0, 2);
         layout.Controls.Add(_fwLabel, 0, 3);
         layout.Controls.Add(_tlsLabel, 0, 4);
+        layout.Controls.Add(_caaLabel, 0, 5);
+        layout.Controls.Add(_ocspLabel, 0, 6);
 
         var closeBtn = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn);
-        layout.Controls.Add(bottom, 0, 5);
+        layout.Controls.Add(bottom, 0, 7);
 
         Controls.Add(layout);
         CancelButton = closeBtn;
@@ -109,6 +117,8 @@ public sealed class ExternalReachabilityDialog : Form
             _dnsLabel.Text = $"1. DNS: {report.DnsStatus}";
             _fwLabel.Text = $"2. Firewall: {report.FirewallStatus}";
             _tlsLabel.Text = $"3. External TLS: {report.ExternalTlsStatus}";
+            _caaLabel.Text = $"4. DNS CAA: {report.CaaStatus}";
+            _ocspLabel.Text = $"5. OCSP Stapling: {report.OcspStaplingStatus}";
         }
         finally
         {

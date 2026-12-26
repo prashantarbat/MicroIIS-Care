@@ -18,7 +18,9 @@ public sealed class ScheduledAuditDialog : Form
     private readonly CheckBox _probeTls = new() { Text = "Test websites live (--tls)", Checked = true, AutoSize = true };
     private readonly CheckBox _tlsAudit = new() { Text = "Check TLS 1.0–1.3 cipher safety (--tls-audit)", Checked = false, AutoSize = true };
     private readonly CheckBox _renewAcme = new() { Text = "Auto-renew expiring Let's Encrypt certificates (--renew-acme)", Checked = false, AutoSize = true };
+    private readonly CheckBox _renewHandoff = new() { Text = "Auto-install verified vendor .pfx files in Handoff folder (--renew-handoff)", Checked = false, AutoSize = true };
     private readonly CheckBox _failWarn = new() { Text = "Flag expiring certificates & warnings (--fail-on-warn)", Checked = true, AutoSize = true };
+    private readonly CheckBox _webhookDigest = new() { Text = "Smart digest: notify only when new issues or score drop appear (--webhook-digest)", Checked = false, AutoSize = true };
     private readonly TextBox _webhook = new() { Width = 360, PlaceholderText = "Optional Teams/Slack/HTTP webhook URL (https://...)" };
     private readonly Button _testWebhookBtn = new() { Text = "Send Test Alert" };
     private readonly TextBox _pdfArchiveDir = new() { Width = 290, PlaceholderText = @"Optional folder to auto-save daily PDFs (e.g. C:\Reports)" };
@@ -79,7 +81,9 @@ public sealed class ScheduledAuditDialog : Form
         optsPanel.Controls.Add(_probeTls);
         optsPanel.Controls.Add(_tlsAudit);
         optsPanel.Controls.Add(_renewAcme);
+        optsPanel.Controls.Add(_renewHandoff);
         optsPanel.Controls.Add(_failWarn);
+        optsPanel.Controls.Add(_webhookDigest);
         AddRow(layout, 4, "What to check:", optsPanel);
 
         GridHelper.StyleButton(_testWebhookBtn, minWidth: 115);
@@ -146,7 +150,9 @@ public sealed class ScheduledAuditDialog : Form
             _probeTls.Checked = parsed.IncludeTlsProbe;
             _tlsAudit.Checked = parsed.IncludeTlsAudit;
             _renewAcme.Checked = parsed.AutoRenewAcme;
+            _renewHandoff.Checked = parsed.AutoRenewHandoff;
             _failWarn.Checked = parsed.FailOnWarning;
+            _webhookDigest.Checked = parsed.WebhookDigestOnly;
             _webhook.Text = parsed.WebhookUrl;
             _pdfArchiveDir.Text = parsed.ExportPdfDirectory;
             _pdfKeepDays.Value = Math.Clamp(parsed.ExportKeepDays, 1, 3650);
@@ -196,7 +202,9 @@ public sealed class ScheduledAuditDialog : Form
             WebhookUrl: _webhook.Text,
             AutoRenewAcme: _renewAcme.Checked,
             ExportPdfDirectory: _pdfArchiveDir.Text.Trim(),
-            ExportKeepDays: (int)_pdfKeepDays.Value);
+            ExportKeepDays: (int)_pdfKeepDays.Value,
+            AutoRenewHandoff: _renewHandoff.Checked,
+            WebhookDigestOnly: _webhookDigest.Checked);
 
         var (ok, err) = _service.Save(config);
         if (!ok)

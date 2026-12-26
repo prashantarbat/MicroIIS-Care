@@ -714,6 +714,23 @@ public sealed class AcmeCertificateDialog : Form
                 return;
             }
 
+            if (domains.Count > 0)
+            {
+                var caa = await new DnsCaaLookupService().CheckAsync(domains[0]);
+                if (IsDisposed) return;
+                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] DNS CAA pre-flight: {caa.Summary}{Environment.NewLine}");
+                if (!caa.AllowsIssuer && MessageBox.Show(
+                        this,
+                        $"{caa.Summary}\r\n\r\nLet's Encrypt will reject orders unless a CAA record lists letsencrypt.org (or CAA records are removed).\r\n\r\nContinue anyway?",
+                        "DNS CAA blocks issuance",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
+
             if (!useDns01)
             {
                 _issueBtn.Enabled = false;

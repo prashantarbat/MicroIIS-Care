@@ -20,6 +20,7 @@ public static class CliAuditRunner
     public static bool ShouldHandle(string[] args) =>
         args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--renew-handoff", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--lab-reset", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("-h", StringComparison.OrdinalIgnoreCase));
@@ -40,6 +41,8 @@ public static class CliAuditRunner
         var runTls = args.Any(a => a.Equals("--tls", StringComparison.OrdinalIgnoreCase));
         var runProtocolAudit = args.Any(a => a.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
         var renewAcme = args.Any(a => a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase));
+        var renewHandoff = args.Any(a => a.Equals("--renew-handoff", StringComparison.OrdinalIgnoreCase));
+        var webhookDigest = args.Any(a => a.Equals("--webhook-digest", StringComparison.OrdinalIgnoreCase));
         var failOnWarn = args.Any(a => a.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
         var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
         var exportPath = GetFlagValue(args, "--export");
@@ -236,6 +239,37 @@ public static class CliAuditRunner
         }
 
         var renewals = RenewalService.Build(bindings, ccsRows, ccsFiles, DateTime.Now, settings.RenewalWindowDays, handoff);
+        if (renewHandoff)
+        {
+            var backupSvc = new BackupService(settings.BackupFolder);
+            var (appliedCount, failedCount, handoffMsgs) = RenewalHandoffService.ApplyDueHandoffRenewals(
+                settings.HandoffFolder,
+                ccs,
+                bindings,
+                renewals,
+                backupSvc,
+                msg => { if (!jsonStdout) Console.WriteLine(msg); });
+
+            foreach (var hm in handoffMsgs)
+            {
+                if (!jsonStdout) Console.WriteLine($"  {hm}");
+                if (hm.StartsWith("FAILED", StringComparison.OrdinalIgnoreCase))
+                {
+                    detailedFindings.Add(new HealthFinding
+                    {
+                        Severity = "Critical",
+                        Category = "Handoff PFX renewal failed",
+                        Target = settings.HandoffFolder,
+                        Message = hm
+                    });
+                }
+            }
+            if (appliedCount > 0)
+            {
+                bindings = iisService.GetHttpsBindings(settings.RenewalWindowDays);
+                renewals = RenewalService.Build(bindings, ccsRows, ccsFiles, DateTime.Now, settings.RenewalWindowDays, handoff);
+            }
+        }
         var mappings = SslMappingReconciler.Reconcile(bindings, httpSys, iisInventoryAvailable: true);
         var hygiene = CertificateHygieneService.Analyze(certs, bindings, httpSys, DateTime.Now);
 
@@ -390,18 +424,28 @@ public static class CliAuditRunner
 
         if (!string.IsNullOrWhiteSpace(webhook))
         {
-            var sent = PostWebhookAsync(webhook, BuildWebhookPayload(
-                Environment.MachineName,
-                criticalCount,
-                warnCount,
-                dueRenewals,
-                patchResult.MissingCount,
-                detailedFindings)).GetAwaiter().GetResult();
+            var shouldSend = !webhookDigest || ShouldSendDigestWebhook(
+                criticalCount, warnCount, patchResult.MissingCount, dueRenewals);
 
-            // Do not echo the URL: it often carries a token.
-            Console.WriteLine(sent
-                ? "Notification posted."
-                : "WARNING: the notification was not accepted.");
+            if (shouldSend)
+            {
+                var sent = PostWebhookAsync(webhook, BuildWebhookPayload(
+                    Environment.MachineName,
+                    criticalCount,
+                    warnCount,
+                    dueRenewals,
+                    patchResult.MissingCount,
+                    detailedFindings)).GetAwaiter().GetResult();
+
+                // Do not echo the URL: it often carries a token.
+                Console.WriteLine(sent
+                    ? "Notification posted."
+                    : "WARNING: the notification was not accepted.");
+            }
+            else if (!jsonStdout)
+            {
+                Console.WriteLine("Smart digest webhook: skipped (status remains clean with no score drop).");
+            }
         }
 
         if (criticalCount > 0 || (failOnWarn && (warnCount > 0 || dueRenewals > 0)))
@@ -457,6 +501,53 @@ public static class CliAuditRunner
         {
             return false;
         }
+    }
+
+    public sealed record DigestSnapshotState(int Critical, int Warnings, int MissingPatches, int DueRenewals);
+
+    public static bool ShouldSendDigestWebhook(
+        int critical,
+        int warnings,
+        int missingPatches,
+        int dueRenewals,
+        string? stateFilePath = null)
+    {
+        var path = stateFilePath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "MICRON",
+            "IIS-SSL-Manager",
+            "last-webhook-digest.json");
+
+        DigestSnapshotState? previous = null;
+        try
+        {
+            if (File.Exists(path))
+                previous = JsonSerializer.Deserialize<DigestSnapshotState>(File.ReadAllText(path));
+        }
+        catch
+        {
+            previous = null;
+        }
+
+        var current = new DigestSnapshotState(critical, warnings, missingPatches, dueRenewals);
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, JsonSerializer.Serialize(current));
+        }
+        catch
+        {
+            // Non-fatal if %ProgramData% is read-only.
+        }
+
+        if (critical > 0 || missingPatches > 0)
+            return true;
+
+        if (previous is null)
+            return warnings > 0 || dueRenewals > 0;
+
+        return warnings > previous.Warnings || dueRenewals > previous.DueRenewals;
     }
 
     public static string ArchiveDailyPdfReport(
@@ -520,12 +611,14 @@ public static class CliAuditRunner
 
             Options:
               --audit           Run headless IIS/SSL audit without launching GUI.
-              --renew-acme      Auto-renew managed Let's Encrypt certs inside renewal window.
-              --lab-reset       Remove MicronLab-* IIS sites, pools, and temp folders cleanly.
-              --tls             Probe live TLS (SNI) certificate on every HTTPS binding.
-              --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
-              --farm <servers>  Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
-              --webhook <url>   POST the audit summary as JSON to this URL.
+              --renew-acme           Auto-renew managed Let's Encrypt certs inside renewal window.
+              --renew-handoff        Auto-install verified vendor .pfx drops from Handoff folder (uses DPAPI vault password if set).
+              --lab-reset            Remove MicronLab-* IIS sites, pools, and temp folders cleanly.
+              --tls                  Probe live TLS (SNI) certificate on every HTTPS binding.
+              --tls-audit            Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
+              --farm <servers>       Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
+              --webhook <url>        POST the audit summary as JSON to this URL.
+              --webhook-digest       Notify only when critical issues/patches exist or warnings/score worsen.
               --export <path>        Write .pdf, .json, .csv, .html, or full diagnostics .zip bundle.
               --export-dir <folder>  Save timestamped daily PDF audit report into this folder.
               --export-keep <days>   Retain daily PDFs in --export-dir for N days (default 30).

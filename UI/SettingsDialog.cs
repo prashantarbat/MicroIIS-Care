@@ -19,6 +19,9 @@ public sealed class SettingsDialog : Form
     private readonly CheckBox _proxyDefaultCreds = new() { Text = "Send current Windows credentials to proxy", AutoSize = true };
     private readonly CheckBox _showWelcome = new() { Text = "Show welcome chooser on startup", AutoSize = true };
     private readonly CheckBox _trayMonitor = new() { Text = "Minimize to tray & watch expiry / patch status", AutoSize = true };
+    private readonly TextBox _orgName = new() { Width = 380, PlaceholderText = "Optional company or team name shown on PDF reports" };
+    private readonly TextBox _reportFooter = new() { Width = 380, PlaceholderText = "Optional custom compliance footer on PDF pages" };
+    private readonly CheckBox _highContrast = new() { Text = "Large-text / high-contrast accessibility UI mode", AutoSize = true };
 
     public AppSettings ResultSettings { get; private set; }
 
@@ -47,6 +50,9 @@ public sealed class SettingsDialog : Form
         _proxyDefaultCreds.Checked = norm.UseDefaultProxyCredentials;
         _showWelcome.Checked = norm.ShowWelcomeOnStartup;
         _trayMonitor.Checked = norm.MinimizeToTrayMonitor;
+        _orgName.Text = norm.OrganizationName;
+        _reportFooter.Text = norm.ReportFooterText;
+        _highContrast.Checked = norm.AccessibilityLargeHighContrast;
 
         var layout = new TableLayoutPanel
         {
@@ -156,8 +162,13 @@ public sealed class SettingsDialog : Form
         var uxPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         uxPanel.Controls.Add(_showWelcome);
         uxPanel.Controls.Add(_trayMonitor);
-        AddRow("Startup & system tray behavior", uxPanel,
-            "When minimized to tray, closing the window minimizes to the Windows notification area so expiry/patch warnings remain visible.");
+        uxPanel.Controls.Add(_highContrast);
+        AddRow("Startup, tray & accessibility", uxPanel,
+            "When minimized to tray, closing the window keeps expiry/patch monitoring active. High-contrast mode increases contrast and text legibility.");
+
+        AddSection("PDF Report Branding (Optional)");
+        AddRow("Organization name", _orgName, "Shown cleanly on the header of generated compliance PDF reports.");
+        AddRow("Custom PDF footer", _reportFooter, "Optional classification or team contact text printed at the bottom of PDF pages.");
 
         var note = new Label
         {
@@ -194,6 +205,9 @@ public sealed class SettingsDialog : Form
             _proxyDefaultCreds.Checked = def.UseDefaultProxyCredentials;
             _showWelcome.Checked = def.ShowWelcomeOnStartup;
             _trayMonitor.Checked = def.MinimizeToTrayMonitor;
+            _orgName.Text = def.OrganizationName;
+            _reportFooter.Text = def.ReportFooterText;
+            _highContrast.Checked = def.AccessibilityLargeHighContrast;
         };
 
         var buttons = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel, reset, exportProfile, importProfile);
@@ -292,7 +306,10 @@ public sealed class SettingsDialog : Form
                 OutboundProxyUrl = _proxyUrl.Text.Trim(),
                 UseDefaultProxyCredentials = _proxyDefaultCreds.Checked,
                 ShowWelcomeOnStartup = _showWelcome.Checked,
-                MinimizeToTrayMonitor = _trayMonitor.Checked
+                MinimizeToTrayMonitor = _trayMonitor.Checked,
+                OrganizationName = _orgName.Text.Trim(),
+                ReportFooterText = _reportFooter.Text.Trim(),
+                AccessibilityLargeHighContrast = _highContrast.Checked
             }).Normalized();
         }
         base.OnFormClosing(e);
@@ -310,7 +327,10 @@ public sealed class SettingsDialog : Form
         OutboundProxyUrl = _proxyUrl.Text.Trim(),
         UseDefaultProxyCredentials = _proxyDefaultCreds.Checked,
         ShowWelcomeOnStartup = _showWelcome.Checked,
-        MinimizeToTrayMonitor = _trayMonitor.Checked
+        MinimizeToTrayMonitor = _trayMonitor.Checked,
+        OrganizationName = _orgName.Text.Trim(),
+        ReportFooterText = _reportFooter.Text.Trim(),
+        AccessibilityLargeHighContrast = _highContrast.Checked
     }).Normalized();
 
     private void ExportProfile()
@@ -351,6 +371,9 @@ public sealed class SettingsDialog : Form
             _proxyDefaultCreds.Checked = imported.UseDefaultProxyCredentials;
             _showWelcome.Checked = imported.ShowWelcomeOnStartup;
             _trayMonitor.Checked = imported.MinimizeToTrayMonitor;
+            _orgName.Text = imported.OrganizationName;
+            _reportFooter.Text = imported.ReportFooterText;
+            _highContrast.Checked = imported.AccessibilityLargeHighContrast;
             ResultSettings = imported;
         }
         MessageBox.Show(this, msg, ok ? "Profile imported" : "Import failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);

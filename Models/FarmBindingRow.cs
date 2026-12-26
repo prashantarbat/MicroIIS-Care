@@ -33,4 +33,10 @@ public sealed class FarmBindingRow
 
     [DisplayName("Farm consistency")]
     public string Consistency { get; set; } = "";
+
+    [DisplayName("Direct node TLS")]
+    public string DirectTlsStatus { get; set; } = "";
+
+    [Browsable(false)]
+    public string DirectTlsThumbprint { get; set; } = "";
 }

@@ -196,7 +196,8 @@ public sealed partial class MainForm
         _planRenewal.Text = "Preview a renewal…"; _planRenewal.Click += (_, _) => PlanRenewal();
         _runAcme.Text = "Open certificate provider app…"; _runAcme.Click += (_, _) => OpenAcmeClient();
         var renewalExportBtn = new Button { Text = "Export CSV…" }; renewalExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_renewal, this, $"Certificate-Renewals-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
-        var renewalMoreBtn = CreateMoreToolsButton(_renewBatch, _runAcme);
+        var renewalRoadmapItem = new ToolStripMenuItem("Visual Expiry Roadmap (30/60/90d)…"); renewalRoadmapItem.Click += (_, _) => OpenExpiryRoadmap();
+        var renewalMoreBtn = CreateMoreToolsButton(_renewBatch, renewalRoadmapItem, _runAcme);
         var renewalBar = GridHelper.CreateCaptionActionBar(
             renewalNote, DockStyle.Bottom, shaded: true, _planRenewal, renewalExportBtn, renewalMoreBtn, _renewNow);
         GridHelper.StylePrimaryButton(_renewNow, minWidth: 180);

@@ -21,6 +21,9 @@ public sealed record AppSettings
     public bool MinimizeToTrayMonitor { get; init; } = false;
     public string OutboundProxyUrl { get; init; } = "";
     public bool UseDefaultProxyCredentials { get; init; } = true;
+    public string OrganizationName { get; init; } = "";
+    public string ReportFooterText { get; init; } = "";
+    public bool AccessibilityLargeHighContrast { get; init; } = false;
 
     public AppSettings Normalized() => this with
     {
@@ -35,7 +38,9 @@ public sealed record AppSettings
         BackupKeepMinPerTarget = Math.Clamp(BackupKeepMinPerTarget, 1, 100),
         AcmeClientPath = (AcmeClientPath ?? "").Trim(),
         RemoteServers = (RemoteServers ?? "").Trim(),
-        OutboundProxyUrl = (OutboundProxyUrl ?? "").Trim()
+        OutboundProxyUrl = (OutboundProxyUrl ?? "").Trim(),
+        OrganizationName = (OrganizationName ?? "").Trim(),
+        ReportFooterText = (ReportFooterText ?? "").Trim()
     };
 }
 

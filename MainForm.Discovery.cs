@@ -661,16 +661,33 @@ public sealed partial class MainForm
         if (_iisDiscoveryAvailable)
         {
             var aclService = new PrivateKeyAclService();
-            var checkedThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var stoppedPools = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var b in _bindingRows)
             {
+                if (string.Equals(b.AppPoolState, "Stopped", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(b.AppPoolName) &&
+                    stoppedPools.Add(b.AppPoolName))
+                {
+                    combined.Add(new HealthFinding
+                    {
+                        Severity = "Warning",
+                        Category = "Stopped IIS Application Pool",
+                        Target = $"{b.SiteName} (Pool: {b.AppPoolName})",
+                        Message = $"Website '{b.SiteName}' uses Application Pool '{b.AppPoolName}', which is currently Stopped. Visitors may see HTTP 503 Service Unavailable even if SSL is green.",
+                        ActionLabel = "Restart website & AppPool",
+                        ActionKind = FindingActionKind.RestartSiteAppPool,
+                        SiteName = b.SiteName,
+                        BindingInformation = b.BindingInformation
+                    });
+                }
+
                 var thumb = IisService.Normalize(b.CertificateThumbprint);
-                if (thumb.Length == 0 || !checkedThumbprints.Add(thumb))
+                if (thumb.Length == 0)
                     continue;
                 using var cert = IisService.FindCertificate(thumb, b.CertificateStore);
                 if (cert is null || !cert.HasPrivateKey)
                     continue;
-                var acl = aclService.Inspect(cert);
+                var acl = aclService.Inspect(cert, b.AppPoolIdentity);
                 if (!acl.IisReadable && !string.IsNullOrWhiteSpace(acl.KeyFilePath))
                 {
                     combined.Add(new HealthFinding
@@ -678,12 +695,13 @@ public sealed partial class MainForm
                         Severity = "Critical",
                         Category = "Missing IIS Private Key Permission",
                         Target = $"{b.SiteName} ({b.BindingInformation})",
-                        Message = $"Certificate {thumb} used by '{b.SiteName}' is missing IIS_IUSRS/NETWORK SERVICE read access on private key file '{Path.GetFileName(acl.KeyFilePath)}'. HTTPS handshakes may fail.",
+                        Message = $"Certificate {thumb} used by '{b.SiteName}' is missing read access for '{(string.IsNullOrWhiteSpace(b.AppPoolIdentity) ? "IIS_IUSRS/NETWORK SERVICE" : b.AppPoolIdentity)}' on private key file '{Path.GetFileName(acl.KeyFilePath)}'. HTTPS handshakes may fail.",
                         ActionLabel = "Grant IIS Read Permission",
                         ActionKind = FindingActionKind.RepairPrivateKeyAcl,
                         SiteName = b.SiteName,
                         BindingInformation = b.BindingInformation,
-                        Thumbprint = thumb
+                        Thumbprint = thumb,
+                        AppPoolAccount = b.AppPoolIdentity
                     });
                 }
             }
@@ -828,9 +846,33 @@ public sealed partial class MainForm
             case FindingActionKind.RepairPrivateKeyAcl:
                 if (!string.IsNullOrWhiteSpace(finding.Thumbprint))
                 {
-                    var (ok, msg) = PrivateKeyAclService.GrantIisReadAccessByThumbprint(finding.Thumbprint);
+                    var (ok, msg) = PrivateKeyAclService.GrantIisReadAccessByThumbprint(
+                        finding.Thumbprint,
+                        "My",
+                        string.IsNullOrWhiteSpace(finding.AppPoolAccount) ? null : finding.AppPoolAccount);
                     MessageBox.Show(this, msg, ok ? "Private key permission granted" : "Permission update failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
                     if (ok) RefreshData();
+                }
+                else
+                {
+                    _tabs.SelectedTab = _bindTab;
+                }
+                break;
+
+            case FindingActionKind.RestartSiteAppPool:
+                if (!string.IsNullOrWhiteSpace(finding.SiteName) && IsAdministrator())
+                {
+                    try
+                    {
+                        var restartMsg = _iis.RestartSite(0, finding.SiteName);
+                        ChangeJournalService.Record("Restart website & AppPool", finding.SiteName, restartMsg, "Recovered stopped AppPool.", true);
+                        MessageBox.Show(this, restartMsg, "Website restarted", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        RefreshData();
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, ex.Message, "Restart failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                 }
                 else
                 {

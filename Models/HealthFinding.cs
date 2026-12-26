@@ -17,7 +17,8 @@ public enum FindingActionKind
     HardenTls = 10,
     OpenCisChecklist = 11,
     OpenIisPatchCheck = 12,
-    RepairPrivateKeyAcl = 13
+    RepairPrivateKeyAcl = 13,
+    RestartSiteAppPool = 14
 }
 
 /// <summary>
@@ -69,4 +70,7 @@ public sealed class HealthFinding
 
     [Browsable(false)]
     public string Thumbprint { get; init; } = "";
+
+    [Browsable(false)]
+    public string AppPoolAccount { get; init; } = "";
 }

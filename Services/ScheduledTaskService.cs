@@ -14,7 +14,9 @@ public sealed record ScheduledAuditConfig(
     string WebhookUrl,
     bool AutoRenewAcme = false,
     string ExportPdfDirectory = "",
-    int ExportKeepDays = 30);
+    int ExportKeepDays = 30,
+    bool AutoRenewHandoff = false,
+    bool WebhookDigestOnly = false);
 
 public sealed record ScheduledAuditStatus(
     bool Exists,
@@ -59,7 +61,9 @@ public sealed class ScheduledTaskService
         if (config.IncludeTlsProbe) args.Add("--tls");
         if (config.IncludeTlsAudit) args.Add("--tls-audit");
         if (config.AutoRenewAcme) args.Add("--renew-acme");
+        if (config.AutoRenewHandoff) args.Add("--renew-handoff");
         if (config.FailOnWarning) args.Add("--fail-on-warn");
+        if (config.WebhookDigestOnly) args.Add("--webhook-digest");
         if (!string.IsNullOrWhiteSpace(config.WebhookUrl))
         {
             var trimmed = config.WebhookUrl.Trim().Replace("\"", "");
@@ -77,10 +81,10 @@ public sealed class ScheduledTaskService
         return string.Join(" ", args);
     }
 
-    public static (bool IncludeTlsProbe, bool IncludeTlsAudit, bool AutoRenewAcme, bool FailOnWarning, string WebhookUrl, string ExportPdfDirectory, int ExportKeepDays) ParseAuditArguments(string arguments)
+    public static (bool IncludeTlsProbe, bool IncludeTlsAudit, bool AutoRenewAcme, bool FailOnWarning, string WebhookUrl, string ExportPdfDirectory, int ExportKeepDays, bool AutoRenewHandoff, bool WebhookDigestOnly) ParseAuditArguments(string arguments)
     {
         if (string.IsNullOrWhiteSpace(arguments))
-            return (true, false, false, true, "", "", 30);
+            return (true, false, false, true, "", "", 30, false, false);
 
         var tokens = new List<string>();
         var current = new System.Text.StringBuilder();
@@ -109,7 +113,9 @@ public sealed class ScheduledTaskService
         var includeTls = tokens.Any(t => t.Equals("--tls", StringComparison.OrdinalIgnoreCase));
         var includeAudit = tokens.Any(t => t.Equals("--tls-audit", StringComparison.OrdinalIgnoreCase));
         var renewAcme = tokens.Any(t => t.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase));
+        var renewHandoff = tokens.Any(t => t.Equals("--renew-handoff", StringComparison.OrdinalIgnoreCase));
         var failOnWarn = tokens.Any(t => t.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
+        var webhookDigest = tokens.Any(t => t.Equals("--webhook-digest", StringComparison.OrdinalIgnoreCase));
         var webhook = "";
         var exportDir = "";
         var keepDays = 30;
@@ -123,7 +129,7 @@ public sealed class ScheduledTaskService
                 keepDays = Math.Clamp(parsedKeep, 1, 3650);
         }
 
-        return (includeTls, includeAudit, renewAcme, failOnWarn, webhook, exportDir, keepDays);
+        return (includeTls, includeAudit, renewAcme, failOnWarn, webhook, exportDir, keepDays, renewHandoff, webhookDigest);
     }
 
     public ScheduledAuditStatus Inspect(string taskName = DefaultTaskName) =>

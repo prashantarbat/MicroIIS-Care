@@ -82,4 +82,16 @@ public sealed class BindingRecord
 
     [Browsable(false)]
     public DateTime? LiveTlsProbedAt { get; set; }
+
+    [DisplayName("OCSP stapling")]
+    public string OcspStaplingStatus { get; init; } = "";
+
+    [Browsable(false)]
+    public string AppPoolName { get; init; } = "";
+
+    [Browsable(false)]
+    public string AppPoolState { get; init; } = "";
+
+    [Browsable(false)]
+    public string AppPoolIdentity { get; init; } = "";
 }

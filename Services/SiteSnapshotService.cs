@@ -229,4 +229,297 @@ public static class SiteSnapshotService
         using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
         writer.Write(content);
     }
+
+    public sealed record SiteSnapshotInspectResult(
+        bool Ok,
+        SiteSnapshotSpec? Spec,
+        IReadOnlyList<string> BundledPfxNames,
+        int ContentFileCount,
+        int HashRecordCount,
+        string Error);
+
+    public sealed record SiteSnapshotRestoreResult(
+        bool Ok,
+        int ExtractedFiles,
+        int VerifiedHashes,
+        int ImportedCerts,
+        string Summary,
+        string Error);
+
+    public static SiteSnapshotInspectResult InspectPackage(string zipPath)
+    {
+        if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+            return new SiteSnapshotInspectResult(false, null, Array.Empty<string>(), 0, 0, "Selected snapshot .zip file was not found.");
+
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            var manifestEntry = archive.GetEntry("site-manifest.json");
+            if (manifestEntry is null)
+                return new SiteSnapshotInspectResult(false, null, Array.Empty<string>(), 0, 0, "Invalid website snapshot: site-manifest.json is missing.");
+
+            SiteSnapshotSpec? spec;
+            using (var ms = new StreamReader(manifestEntry.Open(), Encoding.UTF8))
+                spec = JsonSerializer.Deserialize<SiteSnapshotSpec>(ms.ReadToEnd());
+
+            if (spec is null || string.IsNullOrWhiteSpace(spec.SiteName))
+                return new SiteSnapshotInspectResult(false, null, Array.Empty<string>(), 0, 0, "Invalid site-manifest.json inside snapshot.");
+
+            var pfxs = archive.Entries
+                .Where(e => e.FullName.StartsWith("certificates/", StringComparison.OrdinalIgnoreCase) &&
+                            e.FullName.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Name)
+                .ToList();
+
+            var contentCount = archive.Entries.Count(e =>
+                e.FullName.StartsWith("content/", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrEmpty(e.Name));
+
+            var hashCount = 0;
+            var hashEntry = archive.GetEntry("content-hashes.csv");
+            if (hashEntry is not null)
+            {
+                using var hr = new StreamReader(hashEntry.Open(), Encoding.UTF8);
+                while (hr.ReadLine() is not null) hashCount++;
+                if (hashCount > 0) hashCount--;
+            }
+
+            return new SiteSnapshotInspectResult(true, spec, pfxs, contentCount, hashCount, "");
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            return new SiteSnapshotInspectResult(false, null, Array.Empty<string>(), 0, 0, $"Could not read snapshot archive: {ex.Message}");
+        }
+    }
+
+    public static SiteSnapshotRestoreResult RestorePackageFiles(
+        string zipPath,
+        string targetPhysicalPath,
+        bool overwriteExisting = true,
+        bool verifyHashes = true)
+    {
+        if (string.IsNullOrWhiteSpace(targetPhysicalPath))
+            return new SiteSnapshotRestoreResult(false, 0, 0, 0, "", "Choose a target website folder on disk.");
+
+        var inspect = InspectPackage(zipPath);
+        if (!inspect.Ok || inspect.Spec is null)
+            return new SiteSnapshotRestoreResult(false, 0, 0, 0, "", inspect.Error);
+
+        var destRoot = Path.GetFullPath(Environment.ExpandEnvironmentVariables(targetPhysicalPath.Trim()));
+        Directory.CreateDirectory(destRoot);
+        var fullRootPrefix = destRoot.EndsWith(Path.DirectorySeparatorChar) ? destRoot : destRoot + Path.DirectorySeparatorChar;
+
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            var expectedHashes = ReadContentHashMap(archive);
+            var extracted = 0;
+            var verified = 0;
+
+            foreach (var entry in archive.Entries)
+            {
+                if (!entry.FullName.StartsWith("content/", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(entry.Name))
+                    continue;
+
+                var rel = entry.FullName["content/".Length..].Replace('/', Path.DirectorySeparatorChar);
+                var candidatePath = Path.GetFullPath(Path.Combine(destRoot, rel));
+                if (!candidatePath.StartsWith(fullRootPrefix, StringComparison.OrdinalIgnoreCase))
+                    return new SiteSnapshotRestoreResult(false, extracted, verified, 0, "", $"Blocked unsafe path traversal entry '{entry.FullName}'.");
+
+                if (File.Exists(candidatePath) && !overwriteExisting)
+                    return new SiteSnapshotRestoreResult(false, extracted, verified, 0, "", $"Destination file already exists: {candidatePath}");
+
+                var parent = Path.GetDirectoryName(candidatePath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                    Directory.CreateDirectory(parent);
+
+                using (var src = entry.Open())
+                using (var dst = File.Create(candidatePath))
+                    src.CopyTo(dst);
+
+                extracted++;
+
+                var normRel = entry.FullName["content/".Length..].Replace('\\', '/');
+                if (verifyHashes && expectedHashes.TryGetValue(normRel, out var expectedSha) &&
+                    expectedSha.Length == 64)
+                {
+                    using var verifyFs = File.OpenRead(candidatePath);
+                    var actualSha = Convert.ToHexString(SHA256.HashData(verifyFs));
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new SiteSnapshotRestoreResult(
+                            false, extracted, verified, 0, "",
+                            $"SHA-256 verification failed for '{normRel}': expected {expectedSha}, got {actualSha}.");
+                    }
+                    verified++;
+                }
+            }
+
+            if (archive.GetEntry("web.config") is { } wcEntry)
+            {
+                var wcDest = Path.Combine(destRoot, "web.config");
+                if (!File.Exists(wcDest) || overwriteExisting)
+                {
+                    using var src = wcEntry.Open();
+                    using var dst = File.Create(wcDest);
+                    src.CopyTo(dst);
+                }
+            }
+
+            var msg = $"Extracted {extracted} file(s) to '{destRoot}' ({verified} SHA-256 hash check(s) verified).";
+            return new SiteSnapshotRestoreResult(true, extracted, verified, 0, msg, "");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return new SiteSnapshotRestoreResult(false, 0, 0, 0, "", $"Restore failed: {ex.Message}");
+        }
+    }
+
+    public static SiteSnapshotRestoreResult RestoreAndProvisionIis(
+        string zipPath,
+        string targetSiteName,
+        string targetPhysicalPath,
+        string? pfxPassword,
+        bool overwriteExistingFiles,
+        BackupService backup)
+    {
+        var inspect = InspectPackage(zipPath);
+        if (!inspect.Ok || inspect.Spec is null)
+            return new SiteSnapshotRestoreResult(false, 0, 0, 0, "", inspect.Error);
+
+        var filesRes = RestorePackageFiles(zipPath, targetPhysicalPath, overwriteExistingFiles, verifyHashes: true);
+        if (!filesRes.Ok)
+            return filesRes;
+
+        var spec = inspect.Spec;
+        var finalSiteName = string.IsNullOrWhiteSpace(targetSiteName) ? spec.SiteName : targetSiteName.Trim();
+        var physPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(targetPhysicalPath.Trim()));
+        var importedCerts = 0;
+
+        try
+        {
+            var importedThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in archive.Entries.Where(e =>
+                             e.FullName.StartsWith("certificates/", StringComparison.OrdinalIgnoreCase) &&
+                             e.FullName.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (string.IsNullOrEmpty(pfxPassword))
+                        continue;
+
+                    using var ms = new MemoryStream();
+                    using (var es = entry.Open()) es.CopyTo(ms);
+                    using var cert = X509CertificateLoader.LoadPkcs12(
+                        ms.ToArray(),
+                        pfxPassword,
+                        X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet);
+                    using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+                    store.Open(OpenFlags.ReadWrite);
+                    store.Add(cert);
+                    if (!string.IsNullOrWhiteSpace(cert.Thumbprint))
+                        importedThumbprints.Add(IisService.Normalize(cert.Thumbprint));
+                    importedCerts++;
+                }
+            }
+
+            using (var manager = new ServerManager())
+            {
+                var poolName = string.IsNullOrWhiteSpace(spec.AppPoolName) ? finalSiteName : spec.AppPoolName;
+                var pool = manager.ApplicationPools.FirstOrDefault(p => string.Equals(p.Name, poolName, StringComparison.OrdinalIgnoreCase));
+                if (pool is null)
+                {
+                    pool = manager.ApplicationPools.Add(poolName);
+                    if (!string.IsNullOrWhiteSpace(spec.ManagedRuntimeVersion))
+                        pool.ManagedRuntimeVersion = spec.ManagedRuntimeVersion;
+                    if (Enum.TryParse<ManagedPipelineMode>(spec.ManagedPipelineMode, true, out var pipe))
+                        pool.ManagedPipelineMode = pipe;
+                }
+
+                var site = manager.Sites.FirstOrDefault(s => string.Equals(s.Name, finalSiteName, StringComparison.OrdinalIgnoreCase));
+                if (site is null)
+                {
+                    var first = spec.Bindings.Count > 0 ? spec.Bindings[0] : new SiteSnapshotBinding("http", "*:80:", 0, "", "");
+                    site = manager.Sites.Add(finalSiteName, first.Protocol, first.BindingInformation, physPath);
+                    site.ApplicationDefaults.ApplicationPoolName = pool.Name;
+                    site.Applications["/"].ApplicationPoolName = pool.Name;
+                    site.Bindings.Clear();
+                }
+                else
+                {
+                    site.Applications["/"].VirtualDirectories["/"].PhysicalPath = physPath;
+                    site.Applications["/"].ApplicationPoolName = pool.Name;
+                }
+
+                foreach (var b in spec.Bindings)
+                {
+                    var existing = site.Bindings.FirstOrDefault(eb =>
+                        string.Equals(eb.Protocol, b.Protocol, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(eb.BindingInformation, b.BindingInformation, StringComparison.OrdinalIgnoreCase));
+                    if (existing is not null)
+                        continue;
+
+                    if (string.Equals(b.Protocol, "https", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(b.CertificateThumbprint) &&
+                        (b.SslFlags & 2) == 0)
+                    {
+                        var normThumb = IisService.Normalize(b.CertificateThumbprint);
+                        var storeName = string.IsNullOrWhiteSpace(b.CertificateStore) ? "My" : b.CertificateStore;
+                        using var foundCert = IisService.FindCertificate(normThumb, storeName);
+                        if (foundCert is not null)
+                        {
+                            var added = site.Bindings.Add(b.BindingInformation, Convert.FromHexString(normThumb), storeName, (SslFlags)b.SslFlags);
+                            _ = added;
+                            continue;
+                        }
+                    }
+
+                    var plainAdded = site.Bindings.Add(b.BindingInformation, b.Protocol);
+                    if (b.SslFlags != 0)
+                        plainAdded.SslFlags = (SslFlags)b.SslFlags;
+                }
+
+                manager.CommitChanges();
+            }
+
+            _ = backup.CreateCcsSnapshot(new CcsService().ReadState(), $"Site snapshot restore {finalSiteName}", BackupService.ProposeCcsSnapshotFileName());
+            var summary = $"{filesRes.Summary} Provisioned IIS site '{finalSiteName}' ({spec.Bindings.Count} binding(s), {importedCerts} PFX cert(s) imported).";
+            ChangeJournalService.Record("Website snapshot restore", finalSiteName, summary, "Verified SHA-256 hashes & committed IIS config.", true);
+            return new SiteSnapshotRestoreResult(true, filesRes.ExtractedFiles, filesRes.VerifiedHashes, importedCerts, summary, "");
+        }
+        catch (Exception ex)
+        {
+            ChangeJournalService.Record("Website snapshot restore", finalSiteName, ex.Message, "Failed.", false);
+            return new SiteSnapshotRestoreResult(false, filesRes.ExtractedFiles, filesRes.VerifiedHashes, importedCerts, "", $"Provisioning failed: {ex.Message}");
+        }
+    }
+
+    private static Dictionary<string, string> ReadContentHashMap(ZipArchive archive)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var hashEntry = archive.GetEntry("content-hashes.csv");
+        if (hashEntry is null)
+            return map;
+
+        using var reader = new StreamReader(hashEntry.Open(), Encoding.UTF8);
+        var firstLine = true;
+        while (reader.ReadLine() is { } line)
+        {
+            if (firstLine)
+            {
+                firstLine = false;
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var lastComma = line.LastIndexOf(',');
+            var prevComma = lastComma > 0 ? line.LastIndexOf(',', lastComma - 1) : -1;
+            if (prevComma <= 0) continue;
+
+            var rel = line[..prevComma].Trim().Trim('"').Replace("\"\"", "\"");
+            var sha = line[(lastComma + 1)..].Trim();
+            if (rel.Length > 0 && sha.Length == 64)
+                map[rel] = sha;
+        }
+        return map;
+    }
 }

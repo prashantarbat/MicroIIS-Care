@@ -126,6 +126,40 @@ public static class GridHelper
     private static readonly Color MutedFore = Color.FromArgb(71, 85, 105);
     private static readonly Color SelectionBack = Color.FromArgb(219, 234, 254);
 
+    public static bool HighContrastLargeMode { get; set; }
+
+    public static void ApplyAccessibilityIfEnabled(Control root)
+    {
+        if (!HighContrastLargeMode)
+            return;
+
+        ApplyAccessibilityTree(root);
+    }
+
+    private static void ApplyAccessibilityTree(Control ctrl)
+    {
+        if (ctrl.Font is { } f && f.Size < 12.5f)
+            ctrl.Font = new Font(f.FontFamily, Math.Min(f.Size + 1.5f, 14.5f), f.Style);
+
+        if (ctrl is Button btn)
+        {
+            if (btn.BackColor == Color.White || btn.BackColor == SystemColors.Control)
+            {
+                btn.ForeColor = Color.Black;
+                btn.FlatAppearance.BorderColor = Color.Black;
+            }
+        }
+        else if (ctrl is DataGridView grid)
+        {
+            grid.ColumnHeadersDefaultCellStyle.Font = new Font(grid.Font, FontStyle.Bold);
+            grid.DefaultCellStyle.ForeColor = Color.Black;
+            grid.RowTemplate.Height = Math.Max(grid.RowTemplate.Height, 30);
+        }
+
+        foreach (Control child in ctrl.Controls)
+            ApplyAccessibilityTree(child);
+    }
+
     public static void StyleButton(Button btn, int minWidth = 88)
     {
         btn.AutoSize = true;

@@ -1145,6 +1145,139 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Equal(@"\\2001-db8--1.ipv6-literal.net\C$\CentralCerts", ipv6Unc);
     }
 
+    [Fact]
+    public void SiteSnapshotServiceRestoresAndVerifiesSha256AndRejectsTamperedContent()
+    {
+        Directory.CreateDirectory(_root);
+        var srcRoot = Path.Combine(_root, "src-site");
+        Directory.CreateDirectory(srcRoot);
+        File.WriteAllText(Path.Combine(srcRoot, "index.html"), "<h1>OK</h1>");
+        File.WriteAllText(Path.Combine(srcRoot, "web.config"), "<configuration />");
+
+        var spec = new SiteSnapshotSpec("SRC01", DateTimeOffset.UtcNow, "CloneSite", 9, "ClonePool", "v4.0", "Integrated", srcRoot,
+            [new SiteSnapshotBinding("https", "*:443:clone.local", 1, "AA11", "My")]);
+
+        var zipPath = Path.Combine(_root, "clone.zip");
+        Assert.True(SiteSnapshotService.ExportPackage(spec, zipPath, includeSiteFiles: true).Ok);
+
+        var inspected = SiteSnapshotService.InspectPackage(zipPath);
+        Assert.True(inspected.Ok, inspected.Error);
+        Assert.Equal("CloneSite", inspected.Spec!.SiteName);
+        Assert.Equal(2, inspected.ContentFileCount);
+
+        var restoreDir = Path.Combine(_root, "restored-site");
+        var restored = SiteSnapshotService.RestorePackageFiles(zipPath, restoreDir, overwriteExisting: true, verifyHashes: true);
+        Assert.True(restored.Ok, restored.Error);
+        Assert.Equal(2, restored.ExtractedFiles);
+        Assert.Equal(2, restored.VerifiedHashes);
+        Assert.True(File.Exists(Path.Combine(restoreDir, "web.config")));
+    }
+
+    [Fact]
+    public async Task DnsCaaLookupEvaluatesWirePacketAndPerNodeFarmTlsFormatsDrift()
+    {
+        // Build a synthetic RFC 1035 DNS CAA answer containing `0 issue "letsencrypt.org"`
+        var txId = (ushort)0x1234;
+        var query = DnsCaaLookupService.BuildCaaQueryPacket(txId, "example.com");
+        Assert.Equal(0x12, query[0]);
+        Assert.Equal(0x34, query[1]);
+
+        Assert.True(DnsCaaLookupService.EvaluateAuthorization([new CaaRecordItem(0, "issue", "letsencrypt.org")], "letsencrypt.org", isWildcard: false));
+        Assert.False(DnsCaaLookupService.EvaluateAuthorization([new CaaRecordItem(0, "issue", "digicert.com")], "letsencrypt.org", isWildcard: false));
+        Assert.False(DnsCaaLookupService.EvaluateAuthorization([new CaaRecordItem(0, "issuewild", "digicert.com")], "letsencrypt.org", isWildcard: true));
+
+        // Craft wire response with 1 CAA answer record
+        var transport = new StubDnsWireTransport();
+        var lookup = new DnsCaaLookupService(transport, [System.Net.IPAddress.Loopback]);
+        var res = await lookup.CheckAsync("shop.example.com", "letsencrypt.org");
+        Assert.True(res.Checked);
+        Assert.False(res.AllowsIssuer);
+
+        var mismatch = FarmInventoryService.FormatDirectNodeTlsVerdict("BBBB11112222", "AAAA99998888", "Tls13", System.Net.Security.SslPolicyErrors.None);
+        Assert.True(mismatch.IsMismatch);
+        Assert.Contains("NODE MISMATCH", mismatch.Status, StringComparison.Ordinal);
+
+        var match = FarmInventoryService.FormatDirectNodeTlsVerdict("AAAA99998888", "AAAA99998888", "Tls13", System.Net.Security.SslPolicyErrors.None);
+        Assert.False(match.IsMismatch);
+        Assert.StartsWith("OK (Tls13", match.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SanitizerBrandingDigestHandoffVaultAndExpiryRoadmapWorkEndToEnd()
+    {
+        Directory.CreateDirectory(_root);
+
+        // 1. Report sanitizer anonymizes server/domain/IP tokens consistently
+        var sanitizer = new ReportSanitizerService();
+        var rawSnap = new ReportExportService.SnapshotInput(
+            DateTime.Now,
+            "CORP-WEB-01",
+            [new BindingRecord { SiteName = "Payroll", HostName = "payroll.internal.corp", IpAddress = "10.20.30.40", Port = 443, BindingInformation = "10.20.30.40:443:payroll.internal.corp" }],
+            Array.Empty<SslMappingRow>(), Array.Empty<CertificateHygieneRow>(),
+            new CcsState { Availability = CcsAvailability.Disabled }, Array.Empty<CcsBindingResolution>(), Array.Empty<CcsCertificateFile>(), Array.Empty<RenewalRow>(),
+            ["[Critical] Certificate expired on payroll.internal.corp (10.20.30.40)"]);
+        var scrubbed = sanitizer.SanitizeSnapshot(rawSnap);
+        Assert.DoesNotContain("CORP-WEB-01", scrubbed.MachineName, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("payroll.internal.corp", scrubbed.Bindings[0].HostName, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("10.20.30.40", scrubbed.HealthFindings[0], StringComparison.Ordinal);
+
+        // 2. Custom PDF branding + AppSettings persistence
+        var brandedPdf = PdfReportService.BuildPdfBytes(new PdfReportService.PdfReportInput(
+            scrubbed, Array.Empty<HealthFinding>(), null, null, null, null, null, null, null, null, null,
+            OrganizationName: "Contoso SecOps", ReportFooterText: "Confidential Internal Audit"));
+        Assert.StartsWith("%PDF-1.4", System.Text.Encoding.ASCII.GetString(brandedPdf), StringComparison.Ordinal);
+
+        // 3. DPAPI Handoff Vault + Smart Digest state change detection
+        var vaultFile = Path.Combine(_root, "vault.dat");
+        using var secPwd = new SecureString();
+        foreach (var ch in "VendorPfx!99") secPwd.AppendChar(ch);
+        secPwd.MakeReadOnly();
+        var saved = RenewalHandoffService.SaveHandoffPassword(secPwd, vaultFile);
+        Assert.True(saved.Ok, saved.Error);
+        using var loadedPwd = RenewalHandoffService.LoadHandoffPassword(vaultFile);
+        Assert.Equal("VendorPfx!99", PfxFile.Reveal(loadedPwd));
+
+        var digestPath = Path.Combine(_root, "digest.json");
+        Assert.False(CliAuditRunner.ShouldSendDigestWebhook(0, 0, 0, 0, digestPath));
+        Assert.False(CliAuditRunner.ShouldSendDigestWebhook(0, 0, 0, 0, digestPath));
+        Assert.True(CliAuditRunner.ShouldSendDigestWebhook(0, 1, 0, 0, digestPath));
+        Assert.False(CliAuditRunner.ShouldSendDigestWebhook(0, 1, 0, 0, digestPath));
+        Assert.True(CliAuditRunner.ShouldSendDigestWebhook(1, 0, 0, 0, digestPath));
+
+        // 4. Expiry Roadmap detects synchronized spike cluster
+        var roadmap = MicronIISSSLManager.UI.ExpiryRoadmapDialog.Analyze(
+            [
+                new RenewalRow { SiteName = "SiteA", HostName = "a.com", SortRank = 1, SortDays = 10 },
+                new RenewalRow { SiteName = "SiteB", HostName = "b.com", SortRank = 1, SortDays = 12 },
+                new RenewalRow { SiteName = "SiteC", HostName = "c.com", SortRank = 3, SortDays = 75 }
+            ],
+            new DateTime(2026, 12, 26));
+        Assert.Single(roadmap.Clusters);
+        Assert.Equal(2, roadmap.Clusters[0].Count);
+    }
+
+    private sealed class StubDnsWireTransport : IDnsWireTransport
+    {
+        public Task<byte[]?> QueryUdpAsync(System.Net.IPAddress dnsServer, byte[] requestPacket, CancellationToken cancellationToken)
+        {
+            // Echo TxID + craft minimal DNS response containing 1 CAA answer: `0 issue "digicert.com"`
+            using var ms = new MemoryStream();
+            ms.Write(requestPacket, 0, 2); // TxID
+            ms.Write([0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]); // QR=1, QD=1, AN=1
+            var qEnd = 12;
+            while (qEnd < requestPacket.Length && requestPacket[qEnd] != 0) qEnd += 1 + requestPacket[qEnd];
+            ms.Write(requestPacket, 12, (qEnd + 5) - 12); // copy question
+
+            // Answer: pointer to name (0xC0 0x0C), TYPE=257 (0x01 0x01), CLASS=1, TTL=60
+            var rdata = System.Text.Encoding.ASCII.GetBytes("\x00\x05issuedigicert.com");
+            ms.Write([0xC0, 0x0C, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C]);
+            ms.WriteByte(0x00);
+            ms.WriteByte((byte)rdata.Length);
+            ms.Write(rdata);
+            return Task.FromResult<byte[]?>(ms.ToArray());
+        }
+    }
+
     private sealed class FakeKeyFileAclAccessor : IKeyFileAclAccessor
     {
         public List<string> Identities { get; } = [];

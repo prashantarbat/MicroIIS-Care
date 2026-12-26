@@ -80,12 +80,28 @@ public sealed class BatchRenewalDialog : Form
             new DataGridViewTextBoxColumn { HeaderText = "What will happen", DataPropertyName = nameof(BatchItem.PlanStatus), ReadOnly = true },
             new DataGridViewTextBoxColumn { HeaderText = "Result", DataPropertyName = nameof(BatchItem.Outcome), ReadOnly = true });
 
+        var saveVaultBtn = new Button { Text = "Save Password for Auto-Renewals…" };
+        GridHelper.StyleButton(saveVaultBtn, minWidth: 220);
+        saveVaultBtn.Click += (_, _) =>
+        {
+            using var pwd = CapturePassword();
+            if (pwd is null)
+            {
+                MessageBox.Show(this, "Type the PFX password first, then click Save Password.", "Password needed", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var (ok, err) = RenewalHandoffService.SaveHandoffPassword(pwd);
+            MessageBox.Show(this, ok ? "Handoff PFX password saved encrypted (DPAPI) for automatic background --renew-handoff runs." : err,
+                ok ? "Password saved" : "Save failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        };
+
         var pwdBar = GridHelper.CreateActionFlowBar(
             DockStyle.Top,
             FlowDirection.LeftToRight,
             new Label { Text = "Password for the new .pfx files (if they have one):", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
             _password,
-            _rescan);
+            _rescan,
+            saveVaultBtn);
 
         var bottom = GridHelper.CreateActionFlowBar(
             DockStyle.Bottom,
@@ -109,7 +125,8 @@ public sealed class BatchRenewalDialog : Form
 
     private SecureString? CapturePassword()
     {
-        if (_password.Text.Length == 0) return null;
+        if (_password.Text.Length == 0)
+            return RenewalHandoffService.LoadHandoffPassword();
         var s = new SecureString();
         foreach (var c in _password.Text) s.AppendChar(c);
         s.MakeReadOnly();

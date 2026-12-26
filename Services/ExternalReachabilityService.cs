@@ -16,7 +16,9 @@ public sealed record ExternalReachabilityReport(
     string FirewallStatus,
     string ExternalTlsStatus,
     bool AllChecksHealthy,
-    IReadOnlyList<string> Details);
+    IReadOnlyList<string> Details,
+    string CaaStatus = "",
+    string OcspStaplingStatus = "");
 
 /// <summary>
 /// Checks what outside visitors actually experience: DNS name resolution vs local IPs, Windows
@@ -77,14 +79,25 @@ public sealed class ExternalReachabilityService
             details.Add($"External TLS: {tlsStatus}");
         }
 
+        // 4. DNS CAA + OCSP Stapling status
+        var caa = await new DnsCaaLookupService().CheckAsync(host, cancellationToken: cancellationToken).ConfigureAwait(false);
+        details.Add($"DNS CAA: {caa.Summary}");
+
+        var ocsp = string.IsNullOrWhiteSpace(binding.OcspStaplingStatus)
+            ? "Check 'My websites' -> OCSP stapling column"
+            : binding.OcspStaplingStatus;
+        details.Add($"OCSP Stapling: {ocsp}");
+
         return new ExternalReachabilityReport(
             host,
             port,
             dnsStatus,
             firewallStatus,
             tlsStatus,
-            dnsOk && tlsOk,
-            details);
+            dnsOk && tlsOk && caa.AllowsIssuer,
+            details,
+            caa.Summary,
+            ocsp);
     }
 
     internal static HashSet<IPAddress> GetLocalIpAddresses()

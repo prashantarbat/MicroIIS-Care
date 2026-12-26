@@ -137,6 +137,8 @@ MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json
 
 - `--audit`: Runs IIS, HTTP.sys, CCS, Renewal, and Findings discovery headless.
 - `--renew-acme`: Renews managed Let's Encrypt certificates within the renewal window (`acme-managed.json`), assigns matching non-CCS IIS bindings, and logs results to the Change Journal.
+- `--renew-handoff`: Auto-installs verified vendor `.pfx` drops from the Handoff folder (using encrypted DPAPI vault password when saved via the Batch Renewal dialog).
+- `--webhook <url>` & `--webhook-digest`: POSTs audit JSON alerts; `--webhook-digest` suppresses noisy alerts when no critical issues, unpatched CVEs, or worsened score/warnings exist.
 - `--tls`: Probes live SNI/TLS certificates on all bindings.
 - `--tls-audit`: Checks TLS 1.0–1.3 protocols and weak ciphers per binding.
 - `--export <path>`: Saves a `.pdf`, `.json`, `.csv`, `.html` report, or full diagnostics `.zip` bundle (including `compliance-report.pdf`, `iis-security-patches.csv`, `cis-iis10-checklist.csv`, readiness summary, and change journal).

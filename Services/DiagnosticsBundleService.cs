@@ -23,7 +23,8 @@ public static class DiagnosticsBundleService
         ReportExportService.SnapshotInput snapshot,
         AppSettings settings,
         IReadOnlyList<CisBenchmarkItem>? cisItems = null,
-        IReadOnlyList<string>? extraWarnings = null)
+        IReadOnlyList<string>? extraWarnings = null,
+        bool anonymizeForSupport = false)
     {
         if (string.IsNullOrWhiteSpace(destinationZipPath))
             return new DiagnosticsBundleResult(false, "Choose a destination .zip file path.", "", Array.Empty<string>(), Array.Empty<string>());
@@ -38,13 +39,17 @@ public static class DiagnosticsBundleService
         {
             Directory.CreateDirectory(stageDir);
 
-            ReportExportService.ExportHtml(Path.Combine(stageDir, "compliance-report.html"), snapshot);
+            ReportSanitizerService? sanitizer = anonymizeForSupport ? new ReportSanitizerService() : null;
+            var exportSnapshot = sanitizer is not null ? sanitizer.SanitizeSnapshot(snapshot) : snapshot;
+            string Scrub(string s) => sanitizer is not null ? sanitizer.ScrubText(s) : s;
+
+            ReportExportService.ExportHtml(Path.Combine(stageDir, "compliance-report.html"), exportSnapshot);
             included.Add("compliance-report.html");
 
-            ReportExportService.ExportJson(Path.Combine(stageDir, "compliance-snapshot.json"), snapshot);
+            ReportExportService.ExportJson(Path.Combine(stageDir, "compliance-snapshot.json"), exportSnapshot);
             included.Add("compliance-snapshot.json");
 
-            ReportExportService.ExportCsv(Path.Combine(stageDir, "bindings-report.csv"), snapshot);
+            ReportExportService.ExportCsv(Path.Combine(stageDir, "bindings-report.csv"), exportSnapshot);
             included.Add("bindings-report.csv");
 
             var checklist = cisItems ?? new CisIisBenchmarkService().Inspect();
@@ -57,7 +62,7 @@ public static class DiagnosticsBundleService
 
             PdfReportService.Export(
                 Path.Combine(stageDir, "compliance-report.pdf"),
-                PdfReportService.BuildFullInput(snapshot, Array.Empty<HealthFinding>(), patchResult, checklist, null));
+                PdfReportService.BuildFullInput(exportSnapshot, Array.Empty<HealthFinding>(), patchResult, checklist, null));
             included.Add("compliance-report.pdf");
 
             var readiness = new ReadinessCheckService().Run(settings);
@@ -80,15 +85,18 @@ public static class DiagnosticsBundleService
                     readinessText.AppendLine($"  - {ew}");
             }
 
-            File.WriteAllText(Path.Combine(stageDir, "readiness-report.txt"), readinessText.ToString(), Encoding.UTF8);
+            File.WriteAllText(Path.Combine(stageDir, "readiness-report.txt"), Scrub(readinessText.ToString()), Encoding.UTF8);
             included.Add("readiness-report.txt");
 
-            var journalPath = Path.Combine(stageDir, "change-journal.csv");
-            var (journalOk, _, journalError) = ChangeJournalService.Export(journalPath);
-            if (journalOk && File.Exists(journalPath))
-                included.Add("change-journal.csv");
-            else if (!string.IsNullOrWhiteSpace(journalError))
-                warnings.Add($"Change journal skipped: {journalError}");
+            if (!anonymizeForSupport)
+            {
+                var journalPath = Path.Combine(stageDir, "change-journal.csv");
+                var (journalOk, _, journalError) = ChangeJournalService.Export(journalPath);
+                if (journalOk && File.Exists(journalPath))
+                    included.Add("change-journal.csv");
+                else if (!string.IsNullOrWhiteSpace(journalError))
+                    warnings.Add($"Change journal skipped: {journalError}");
+            }
 
             var automation = new StringBuilder();
             var acmeEntries = AcmeClientService.LoadManagedEntries();
@@ -104,7 +112,7 @@ public static class DiagnosticsBundleService
             automation.AppendLine($"  Arguments={schedStatus.ArgumentsDisplay}");
             if (!string.IsNullOrWhiteSpace(schedStatus.Error))
                 automation.AppendLine($"  Error={schedStatus.Error}");
-            File.WriteAllText(Path.Combine(stageDir, "automation-status.txt"), automation.ToString(), Encoding.UTF8);
+            File.WriteAllText(Path.Combine(stageDir, "automation-status.txt"), Scrub(automation.ToString()), Encoding.UTF8);
             included.Add("automation-status.txt");
 
             var lastCheckPath = Path.Combine(
@@ -112,7 +120,7 @@ public static class DiagnosticsBundleService
                 "MICRON",
                 "IIS-SSL-Manager",
                 "last-check-state.json");
-            if (File.Exists(lastCheckPath))
+            if (!anonymizeForSupport && File.Exists(lastCheckPath))
             {
                 File.Copy(lastCheckPath, Path.Combine(stageDir, "last-check-state.json"), overwrite: true);
                 included.Add("last-check-state.json");
@@ -120,10 +128,12 @@ public static class DiagnosticsBundleService
 
             var manifest = new StringBuilder();
             manifest.AppendLine($"Product: MICRO-ISS-Manager V{AppInfo.Version}");
-            manifest.AppendLine($"Server: {snapshot.MachineName}");
-            manifest.AppendLine($"GeneratedLocal: {snapshot.GeneratedLocal:yyyy-MM-dd HH:mm:ss zzz}");
+            manifest.AppendLine($"Server: {exportSnapshot.MachineName}");
+            manifest.AppendLine($"GeneratedLocal: {exportSnapshot.GeneratedLocal:yyyy-MM-dd HH:mm:ss zzz}");
             manifest.AppendLine($"IncludedFiles: {string.Join(", ", included)}");
-            manifest.AppendLine("Security: Secrets, passwords, and private keys are never included in this bundle.");
+            manifest.AppendLine(anonymizeForSupport
+                ? "Security: Anonymized support bundle — internal hostnames, FQDNs, non-loopback IPs, and journal omitted."
+                : "Security: Secrets, passwords, and private keys are never included in this bundle.");
             if (warnings.Count > 0)
             {
                 manifest.AppendLine("Warnings:");

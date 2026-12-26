@@ -591,8 +591,10 @@ public sealed class HelpDialog : Form
                     "Run MICRO-ISS-Manager.exe headlessly without launching the desktop UI (or configure automatically from View → Automatic Daily Audits…):\n" +
                     "  MICRO-ISS-Manager.exe --audit [--renew-acme] [--tls] [--tls-audit] [--export report.zip] [--window 30] [--fail-on-warn]\n\n" +
                     "Flags:\n" +
-                    "  --audit         Runs IIS/HTTP.sys/CCS/Renewal/Patch discovery & prints Findings summary\n" +
-                    "  --renew-acme    Auto-renews managed Let's Encrypt certificates within the renewal window\n" +
+                    "  --audit           Runs IIS/HTTP.sys/CCS/Renewal/Patch discovery & prints Findings summary\n" +
+                    "  --renew-acme      Auto-renews managed Let's Encrypt certificates within the renewal window\n" +
+                    "  --renew-handoff   Auto-installs verified vendor .pfx files from the Handoff folder\n" +
+                    "  --webhook-digest  Posts webhook alerts only when issues or score drop appear\n" +
                     "  --tls           Also probes live TLS (SNI) on every discovered binding\n" +
                     "  --tls-audit     Audits TLS 1.0/1.1/1.2/1.3 & weak cipher compliance per binding\n" +
                     "  --export <path>        Saves a full .pdf, .json, .csv, .html, or complete diagnostics .zip bundle\n" +

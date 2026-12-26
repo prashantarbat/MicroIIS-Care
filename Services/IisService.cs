@@ -14,36 +14,56 @@ public sealed class IisService
         try
         {
             foreach (var site in manager.Sites)
-            foreach (var binding in site.Bindings)
             {
-                if (!string.Equals(binding.Protocol, "https", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                var poolName = site.Applications["/"]?.ApplicationPoolName ?? "";
+                var pool = poolName.Length > 0
+                    ? manager.ApplicationPools.FirstOrDefault(p => string.Equals(p.Name, poolName, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                var poolState = pool is null ? "" : pool.State.ToString();
+                var poolIdentity = ResolvePoolIdentity(pool, poolName);
 
-                var (ip, port, host) = ParseBindingInformation(binding.BindingInformation);
-                var flags = (int)binding.SslFlags;
-                var hash = binding.CertificateHash is { Length: > 0 }
-                    ? Convert.ToHexString(binding.CertificateHash)
-                    : "";
-                var store = string.IsNullOrWhiteSpace(binding.CertificateStoreName) ? "My" : binding.CertificateStoreName;
-
-                var certInfo = ResolveCertificate(hash, store, host, renewalWindowDays, openStores);
-                rows.Add(new BindingRecord
+                foreach (var binding in site.Bindings)
                 {
-                    SiteName = site.Name,
-                    SiteId = site.Id,
-                    Protocol = binding.Protocol,
-                    BindingInformation = binding.BindingInformation,
-                    IpAddress = ip,
-                    Port = port,
-                    HostName = host,
-                    SslFlags = flags,
-                    CertificateThumbprint = hash,
-                    CertificateStore = store,
-                    CertificateSubject = certInfo.Subject,
-                    CertificateExpiry = certInfo.Expiry,
-                    CertificateStatus = certInfo.Status,
-                    CertificateMismatchDetail = certInfo.MismatchDetail
-                });
+                    if (!string.Equals(binding.Protocol, "https", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var (ip, port, host) = ParseBindingInformation(binding.BindingInformation);
+                    var flags = (int)binding.SslFlags;
+                    var hash = binding.CertificateHash is { Length: > 0 }
+                        ? Convert.ToHexString(binding.CertificateHash)
+                        : "";
+                    var store = string.IsNullOrWhiteSpace(binding.CertificateStoreName) ? "My" : binding.CertificateStoreName;
+
+                    var certInfo = ResolveCertificate(hash, store, host, renewalWindowDays, openStores);
+                    var staplingDisabled = (flags & 32) != 0;
+                    var ocspStatus = staplingDisabled
+                        ? "Disabled in IIS binding (DisableOcspStapling)"
+                        : !certInfo.HasOcspUrl
+                            ? "No OCSP URL in certificate AIA"
+                            : "Ready (IIS stapling enabled, AIA OCSP present)";
+
+                    rows.Add(new BindingRecord
+                    {
+                        SiteName = site.Name,
+                        SiteId = site.Id,
+                        Protocol = binding.Protocol,
+                        BindingInformation = binding.BindingInformation,
+                        IpAddress = ip,
+                        Port = port,
+                        HostName = host,
+                        SslFlags = flags,
+                        CertificateThumbprint = hash,
+                        CertificateStore = store,
+                        CertificateSubject = certInfo.Subject,
+                        CertificateExpiry = certInfo.Expiry,
+                        CertificateStatus = certInfo.Status,
+                        CertificateMismatchDetail = certInfo.MismatchDetail,
+                        OcspStaplingStatus = ocspStatus,
+                        AppPoolName = poolName,
+                        AppPoolState = poolState,
+                        AppPoolIdentity = poolIdentity
+                    });
+                }
             }
         }
         finally
@@ -878,7 +898,38 @@ public sealed class IisService
             .FirstOrDefault(c => Normalize(c.Thumbprint) == Normalize(thumbprint));
     }
 
-    private static (string Subject, string Expiry, string Status, string MismatchDetail) ResolveCertificate(
+    private static string ResolvePoolIdentity(ApplicationPool? pool, string poolName)
+    {
+        if (pool is null)
+            return string.IsNullOrWhiteSpace(poolName) ? "" : $"IIS AppPool\\{poolName}";
+
+        return pool.ProcessModel.IdentityType switch
+        {
+            ProcessModelIdentityType.ApplicationPoolIdentity => $"IIS AppPool\\{pool.Name}",
+            ProcessModelIdentityType.NetworkService => @"NT AUTHORITY\NETWORK SERVICE",
+            ProcessModelIdentityType.LocalService => @"NT AUTHORITY\LOCAL SERVICE",
+            ProcessModelIdentityType.LocalSystem => @"NT AUTHORITY\SYSTEM",
+            ProcessModelIdentityType.SpecificUser => (pool.ProcessModel.UserName ?? "").Trim(),
+            _ => $"IIS AppPool\\{pool.Name}"
+        };
+    }
+
+    internal static bool CertificateHasOcspUrl(X509Certificate2? cert)
+    {
+        if (cert is null) return false;
+        var aia = cert.Extensions.Cast<X509Extension>().FirstOrDefault(e => e.Oid?.Value == "1.3.6.1.5.5.7.1.1");
+        if (aia is null) return false;
+
+        var formatted = aia.Format(multiLine: false) ?? "";
+        if (formatted.Contains("1.3.6.1.5.5.7.48.1", StringComparison.OrdinalIgnoreCase) ||
+            formatted.Contains("OCSP", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var ascii = System.Text.Encoding.ASCII.GetString(aia.RawData);
+        return ascii.Contains("ocsp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (string Subject, string Expiry, string Status, string MismatchDetail, bool HasOcspUrl) ResolveCertificate(
         string thumbprint,
         string storeName,
         string hostName,
@@ -886,7 +937,7 @@ public sealed class IisService
         Dictionary<string, X509Store> openStores)
     {
         if (string.IsNullOrWhiteSpace(thumbprint))
-            return ("(not reported by IIS binding)", "", "Check HTTP.sys / CCS mapping", "");
+            return ("(not reported by IIS binding)", "", "Check HTTP.sys / CCS mapping", "", false);
 
         if (!openStores.TryGetValue(storeName, out var store))
         {
@@ -909,7 +960,8 @@ public sealed class IisService
 
         using (cert)
         {
-            return EvaluateCertificate(cert, hostName, renewalWindowDays);
+            var eval = EvaluateCertificate(cert, hostName, renewalWindowDays);
+            return (eval.Subject, eval.Expiry, eval.Status, eval.MismatchDetail, CertificateHasOcspUrl(cert));
         }
     }
 

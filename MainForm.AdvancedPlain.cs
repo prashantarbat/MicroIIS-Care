@@ -38,7 +38,7 @@ public sealed partial class MainForm
     private static readonly string[] PlainCcsFileBackupColumns =
         ["CreatedDisplay", "ActionDisplay", "FileDisplay", "Restorable"];
     private static readonly string[] PlainFarmColumns =
-        ["ServerName", "SiteName", "HostName", "CertificateExpiry", "CertificateStatus", "Consistency"];
+        ["ServerName", "SiteName", "HostName", "CertificateExpiry", "CertificateStatus", "Consistency", "DirectTlsStatus"];
 
     private static void ApplyPlainColumns(
         DataGridView grid,
@@ -213,7 +213,8 @@ public sealed partial class MainForm
         ("CertificateExpiry", "Certificate ends"),
         ("CertificateStatus", "What is wrong"),
         ("CcsStatus", "Uses shared folder?"),
-        ("Consistency", "Same on all servers?"));
+        ("Consistency", "Same on all servers?"),
+        ("DirectTlsStatus", "Direct node TLS test"));
 
     /// <summary>Rewrites technical cell values into plain words for the advanced grids.</summary>
     private void FormatAdvancedCell(object? sender, DataGridViewCellFormattingEventArgs e)

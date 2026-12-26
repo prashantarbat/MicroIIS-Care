@@ -121,6 +121,7 @@ public sealed partial class MainForm : Form
         _settings = settingsLoad.Settings;
         _settingsLoadWarning = settingsLoad.Error;
         _easyMode = resumeState?.EasyMode ?? _settings.EasyMode;
+        GridHelper.HighContrastLargeMode = _settings.AccessibilityLargeHighContrast;
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
 
@@ -266,6 +267,7 @@ public sealed partial class MainForm : Form
         UpdateSidebarSelection();
         AttachContextMenus();
         UpdateActionButtons();
+        GridHelper.ApplyAccessibilityIfEnabled(this);
         _handoffDebounce.Tick += (_, _) => OnHandoffWatcherTick();
         ConfigureHandoffWatcher();
         _trayTimer.Tick += (_, _) => OnTrayMonitorTick();
@@ -402,6 +404,8 @@ public sealed partial class MainForm : Form
         fileMenu.DropDownItems.Add(MakeMenuItem("Export &PDF Audit Report…", Keys.None, (_, _) => ExportPdfReport()));
         fileMenu.DropDownItems.Add(MakeMenuItem("&Export Compliance Report…", Keys.Control | Keys.E, (_, _) => ExportReport()));
         fileMenu.DropDownItems.Add(MakeMenuItem("Export &Diagnostics Bundle (.zip)…", Keys.Control | Keys.Shift | Keys.E, (_, _) => ExportDiagnosticsBundle()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("Export &Anonymized Support Bundle (.zip)…", Keys.None, (_, _) => ExportDiagnosticsBundle(anonymizeForSupport: true)));
+        fileMenu.DropDownItems.Add(MakeMenuItem("&Restore Website Snapshot (.zip)…", Keys.None, (_, _) => OpenRestoreSnapshotDialog()));
         fileMenu.DropDownItems.Add(MakeMenuItem("View Change Journal…", Keys.None, (_, _) => ShowChangeJournal()));
         fileMenu.DropDownItems.Add(MakeMenuItem("Export Change &Journal…", Keys.None, (_, _) => ExportChangeJournal()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -437,6 +441,8 @@ public sealed partial class MainForm : Form
         viewMenu.DropDownItems.Add(MakeMenuItem("Check IIS Security &Patches…", Keys.None, (_, _) => OpenIisPatchCheck()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Automatic &Daily Audits…", Keys.None, (_, _) => OpenScheduledAuditDialog()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Toggle &Demo / Practice Mode", Keys.None, (_, _) => ToggleDemoMode()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Toggle &Large Text / High-Contrast Mode", Keys.None, (_, _) => ToggleAccessibilityMode()));
+        viewMenu.DropDownItems.Add(MakeMenuItem("Certificate &Expiry Roadmap (30/60/90d)…", Keys.None, (_, _) => OpenExpiryRoadmap()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Saved &Baseline && Drift…", Keys.None, (_, _) => OpenBaselineDrift()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Generate &CSR / Complete Certificate…", Keys.None, (_, _) => OpenCsrDialog()));
         viewMenu.DropDownItems.Add(MakeMenuItem("Get Free Let's Encrypt / &ACME Certificate…", Keys.None, (_, _) => OpenAcmeDialog()));
@@ -446,6 +452,7 @@ public sealed partial class MainForm : Form
         var helpMenu = new ToolStripMenuItem("&Help");
         helpMenu.DropDownItems.Add(MakeMenuItem("&Fix a Problem (step by step)…", Keys.F2, (_, _) => OpenGuidedAssistant()));
         helpMenu.DropDownItems.Add(MakeMenuItem("Run System Readiness Check…", Keys.None, (_, _) => RunReadinessCheck()));
+        helpMenu.DropDownItems.Add(MakeMenuItem("View App &Error Logs…", Keys.None, (_, _) => ShowAppErrorLogs()));
         helpMenu.DropDownItems.Add(new ToolStripSeparator());
         helpMenu.DropDownItems.Add(MakeMenuItem("&View Help", Keys.F1, (_, _) => ShowHelp(HelpTopicKey.Overview)));
         helpMenu.DropDownItems.Add(MakeMenuItem("&Overview && Quick Start", Keys.None, (_, _) => ShowHelp(HelpTopicKey.Overview)));
@@ -600,6 +607,18 @@ public sealed partial class MainForm : Form
                 break;
             case AssistantAction.OpenSecurityPack:
                 OpenServerSafetyPreset();
+                break;
+            case AssistantAction.RunAutoPilotFix:
+                OpenBatchFixWizard();
+                break;
+            case AssistantAction.OpenIisPatches:
+                OpenIisPatchCheck();
+                break;
+            case AssistantAction.SavePdfReport:
+                ExportPdfReport();
+                break;
+            case AssistantAction.OpenExpiryRoadmap:
+                OpenExpiryRoadmap();
                 break;
         }
     }
@@ -795,6 +814,7 @@ public sealed partial class MainForm : Form
         _auditProtocols.Enabled = !_probing;
         _createSelfSignedCert.Enabled = !_rollingBack && !_siteMigrationBusy;
         _auditFarm.Enabled = !_farmBusy;
+        _probeFarmNodes.Enabled = !_farmBusy && _farmRows.Count > 0;
         _fixFarmDrift.Enabled = !_farmBusy && _farmRows.Any(r => r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase));
         _sidebarAdminBtn.Visible = !IsAdministrator();
         UpdateFindingsButtonStyle();
@@ -1672,23 +1692,33 @@ public sealed partial class MainForm : Form
             _renewalRows,
             _detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList());
 
-    private async void ExportDiagnosticsBundle()
+    private async void ExportDiagnosticsBundle() => await ExportDiagnosticsBundleAsync(anonymizeForSupport: false);
+
+    private void ExportDiagnosticsBundle(bool anonymizeForSupport) => _ = ExportDiagnosticsBundleAsync(anonymizeForSupport);
+
+    private async Task ExportDiagnosticsBundleAsync(bool anonymizeForSupport)
     {
         using var dlg = new SaveFileDialog
         {
-            Title = "Export compliance & diagnostics bundle (.zip)",
+            Title = anonymizeForSupport
+                ? "Export anonymized support diagnostics bundle (.zip)"
+                : "Export compliance & diagnostics bundle (.zip)",
             Filter = "ZIP Archive (*.zip)|*.zip",
-            FileName = $"MICRO-ISS-Diagnostics-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+            FileName = anonymizeForSupport
+                ? $"MICRO-ISS-Support-Sanitized-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+                : $"MICRO-ISS-Diagnostics-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
         };
 
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
         var snapshot = BuildSnapshotInput();
         var warnings = _settingsLoadWarning.Length > 0 ? new[] { _settingsLoadWarning } : Array.Empty<string>();
-        _status.Text = "Packaging diagnostics bundle…";
+        _status.Text = anonymizeForSupport
+            ? "Scrubbing internal names & packaging support bundle…"
+            : "Packaging diagnostics bundle…";
 
         var result = await Task.Run(() =>
-            DiagnosticsBundleService.Export(dlg.FileName, snapshot, _settings, extraWarnings: warnings));
+            DiagnosticsBundleService.Export(dlg.FileName, snapshot, _settings, extraWarnings: warnings, anonymizeForSupport: anonymizeForSupport));
 
         if (IsDisposed) return;
 
@@ -1733,6 +1763,8 @@ public sealed partial class MainForm : Form
         }
 
         _settings = dlg.ResultSettings;
+        GridHelper.HighContrastLargeMode = _settings.AccessibilityLargeHighContrast;
+        GridHelper.ApplyAccessibilityIfEnabled(this);
         _settingsLoadWarning = "";
         _backup = new BackupService(_settings.BackupFolder);
         _ccsFileService = new CcsFileService(_backup);
@@ -1881,6 +1913,41 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private void OpenRestoreSnapshotDialog()
+    {
+        using var dlg = new SiteSnapshotRestoreDialog(_backup, IsAdministrator());
+        if (dlg.ShowDialog(this) == DialogResult.OK || dlg.Restored)
+            RefreshData();
+    }
+
+    private void OpenExpiryRoadmap()
+    {
+        using var dlg = new ExpiryRoadmapDialog(_renewalRows, OpenBatchRenewal);
+        dlg.ShowDialog(this);
+    }
+
+    private void ShowAppErrorLogs()
+    {
+        using var dlg = new AppLogViewerDialog();
+        dlg.ShowDialog(this);
+    }
+
+    private void ToggleAccessibilityMode()
+    {
+        var updated = (_settings with { AccessibilityLargeHighContrast = !_settings.AccessibilityLargeHighContrast }).Normalized();
+        var res = _settingsService.Save(updated);
+        if (res.Ok)
+            _settings = updated;
+
+        GridHelper.HighContrastLargeMode = updated.AccessibilityLargeHighContrast;
+        GridHelper.ApplyAccessibilityIfEnabled(this);
+        Notify(
+            updated.AccessibilityLargeHighContrast
+                ? "Large-Text / High-Contrast Accessibility Mode is ON. Fonts and borders were boosted (restart MICRO to reset back cleanly when turning off)."
+                : "Large-Text / High-Contrast Accessibility Mode turned OFF (restart MICRO to restore compact default sizing).",
+            "Accessibility preference saved");
+    }
+
     private void OpenScheduledAuditDialog()
     {
         using var dlg = new ScheduledAuditDialog(IsAdministrator());
@@ -1940,6 +2007,11 @@ public sealed partial class MainForm : Form
             new("Clean Up ALL Expired Unused Certificates…", "Certificates", "cleanup purge expired archive cert", CleanAllExpiredUnusedCerts),
             new("Move Website Content Folder…", "Actions", "move migrate drive robocopy physical path", () => _ = MoveSelectedWebsiteContentAsync()),
             new("Export Whole Website Snapshot (.zip)…", "Export", "snapshot backup clone zip website files manifest", () => _ = ExportSelectedWebsiteSnapshotAsync()),
+            new("Restore / Clone Website Snapshot (.zip)…", "Actions", "restore import clone zip snapshot sha256", OpenRestoreSnapshotDialog),
+            new("Certificate Expiry Roadmap (30/60/90d)…", "Renewals", "expiry timeline cluster roadmap stagger", OpenExpiryRoadmap),
+            new("Export Anonymized Support Bundle (.zip)…", "Export", "sanitize redact anonymize support zip bundle", () => ExportDiagnosticsBundle(anonymizeForSupport: true)),
+            new("View Application Error Logs…", "Help", "app log crash diagnostic errors", ShowAppErrorLogs),
+            new("Toggle Large Text / High-Contrast Mode", "View", "accessibility font contrast high contrast", ToggleAccessibilityMode),
             new("Apply Recommended Server Security Pack…", "Hardening", "tls schannel cis recommended pack", OpenServerSafetyPreset),
             new("CIS IIS 10 Hardening Checklist…", "Hardening", "cis benchmark applicationhost config", OpenCisChecklist),
             new("Harden TLS / Cipher Suites (SCHANNEL)…", "Hardening", "tls 1.2 1.3 cipher rc4 schannel", OpenTlsHardening),

@@ -112,7 +112,17 @@ public sealed class PrivateKeyAclService
 
         var targets = new List<string> { ResolveAccountName(IisUsersSid, @"BUILTIN\IIS_IUSRS") };
         if (!string.IsNullOrWhiteSpace(appPoolName))
-            targets.Add($"IIS AppPool\\{appPoolName.Trim()}");
+        {
+            var trimmed = appPoolName.Trim();
+            var formatted = trimmed.Contains('\\', StringComparison.Ordinal) ||
+                            trimmed.Equals("NETWORK SERVICE", StringComparison.OrdinalIgnoreCase) ||
+                            trimmed.Equals("LOCAL SERVICE", StringComparison.OrdinalIgnoreCase) ||
+                            trimmed.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase)
+                ? trimmed
+                : $"IIS AppPool\\{trimmed}";
+            if (!targets.Contains(formatted, StringComparer.OrdinalIgnoreCase))
+                targets.Add(formatted);
+        }
 
         var applied = new List<string>();
         foreach (var target in targets)
@@ -138,20 +148,28 @@ public sealed class PrivateKeyAclService
         return (verify.IisReadable, msg);
     }
 
-    public static (bool Ok, string Message) GrantIisReadAccessByThumbprint(string thumbprint, string storeName = "My")
+    public static (bool Ok, string Message) GrantIisReadAccessByThumbprint(string thumbprint, string storeName = "My", string? appPoolAccount = null)
     {
         using var cert = IisService.FindCertificate(thumbprint, storeName);
         if (cert is null)
             return (false, $"Certificate '{thumbprint}' was not found in LocalMachine\\{storeName}.");
-        return new PrivateKeyAclService().GrantIisReadAccess(cert);
+        return new PrivateKeyAclService().GrantIisReadAccess(cert, appPoolAccount);
     }
 
     internal static bool HasIisReadIdentity(IReadOnlyList<string> identitiesWithRead, string? appPoolName = null)
     {
+        var specificAccount = !string.IsNullOrWhiteSpace(appPoolName)
+            ? (appPoolName.Contains('\\', StringComparison.Ordinal) ? appPoolName.Trim() : $"IIS AppPool\\{appPoolName.Trim()}")
+            : "";
+
         foreach (var raw in identitiesWithRead)
         {
             var id = raw.Trim();
             if (id.Length == 0) continue;
+
+            if (!string.IsNullOrEmpty(specificAccount) &&
+                id.Equals(specificAccount, StringComparison.OrdinalIgnoreCase))
+                return true;
 
             if (id.Contains("IIS_IUSRS", StringComparison.OrdinalIgnoreCase) ||
                 id.Contains("NETWORK SERVICE", StringComparison.OrdinalIgnoreCase) ||
@@ -163,7 +181,7 @@ public sealed class PrivateKeyAclService
             {
                 if (string.IsNullOrWhiteSpace(appPoolName) ||
                     !id.StartsWith(@"IIS APPPOOL\", StringComparison.OrdinalIgnoreCase) ||
-                    id.Equals($"IIS APPPOOL\\{appPoolName.Trim()}", StringComparison.OrdinalIgnoreCase))
+                    id.Equals(specificAccount, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }

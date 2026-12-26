@@ -23,6 +23,7 @@ public sealed partial class MainForm
     private readonly Button _restoreCcsSnapshot = new();
     private readonly Button _restoreCcsFile = new();
     private readonly Button _auditFarm = new();
+    private readonly Button _probeFarmNodes = new();
     private readonly Button _fixFarmDrift = new();
     private readonly ToolStripMenuItem _exportFarmCsv = new();
     private TableLayoutPanel? _backupLayout;
@@ -112,6 +113,7 @@ public sealed partial class MainForm
         var farmBanner = GridHelper.CreateBanner(_farmState);
         _farmServersBox.Text = string.IsNullOrWhiteSpace(_settings.RemoteServers) ? Environment.MachineName : _settings.RemoteServers;
         _auditFarm.Text = "Check servers now"; _auditFarm.Click += (_, _) => RunFarmAudit();
+        _probeFarmNodes.Text = "Test Every Node Directly"; _probeFarmNodes.Click += async (_, _) => await RunDirectFarmTlsProbeAsync();
         _fixFarmDrift.Text = "Fix drift across servers…"; _fixFarmDrift.Click += (_, _) => FixFarmDrift();
         _exportFarmCsv.Text = "Save list to a file…"; _exportFarmCsv.Click += (_, _) => ExportFarmCsv();
         var farmSaveItem = new ToolStripMenuItem("Save server list"); farmSaveItem.Click += (_, _) => SaveFarmServers();
@@ -123,6 +125,7 @@ public sealed partial class MainForm
             new Label { Text = "Server names:", AutoSize = true, Margin = new Padding(0, 8, 6, 0) },
             _farmServersBox,
             _auditFarm,
+            _probeFarmNodes,
             _fixFarmDrift,
             farmMoreBtn);
         var farmFilterBar = GridHelper.CreateFilterBar("Search by server, website, web address, or result…", out _farmFilter, _farmTechnical);
@@ -136,10 +139,13 @@ public sealed partial class MainForm
                 : "No rows match your search.\n\nClick 'Clear' or press Esc to show all rows.");
         GridHelper.AttachRowTone<FarmBindingRow>(_farmGrid, r =>
             r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase) ||
+            r.DirectTlsStatus.StartsWith("NODE MISMATCH", StringComparison.OrdinalIgnoreCase) ||
+            r.DirectTlsStatus.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) ||
             r.CertificateStatus.Contains("Expired", StringComparison.OrdinalIgnoreCase) ||
             r.CertificateStatus.StartsWith("Query failed", StringComparison.OrdinalIgnoreCase)
                 ? RowTone.Bad
                 : r.Consistency.StartsWith("Present on", StringComparison.OrdinalIgnoreCase) ||
+                  r.DirectTlsStatus.StartsWith("Chain", StringComparison.OrdinalIgnoreCase) ||
                   r.CertificateStatus.Contains("Expires within", StringComparison.OrdinalIgnoreCase)
                     ? RowTone.Warn
                     : RowTone.Good);
@@ -152,8 +158,10 @@ public sealed partial class MainForm
         _farmTab.Controls.Add(farmBanner);
         _farmTab.Controls.Add(farmHeader);
         GridHelper.StylePrimaryButton(_auditFarm, minWidth: 160);
+        GridHelper.StyleButton(_probeFarmNodes, minWidth: 175);
         GridHelper.StyleButton(_fixFarmDrift, minWidth: 180);
         _toolTip.SetToolTip(_auditFarm, "Reads the website certificates on each server and compares them");
+        _toolTip.SetToolTip(_probeFarmNodes, "Connects directly to each server IP via TLS SNI (bypassing load balancers) to verify every backend node");
         _toolTip.SetToolTip(_fixFarmDrift, "Aligns mismatched certificates across CCS or farm IIS servers");
         _toolTip.SetToolTip(farmMoreBtn, "More options for the server list");
     }
@@ -408,9 +416,36 @@ public sealed partial class MainForm
         var q = _farmFilter.Text;
         var filtered = _farmRows.Where(r =>
             GridHelper.MatchesAny(q, r.ServerName, r.SiteName, r.BindingInformation, r.HostName, r.SslMode, r.CertificateThumbprint,
-                r.CertificateStatus, PlainCertificateStatus(r.CertificateStatus), r.CcsStatus, r.Consistency, PlainFarmConsistency(r.Consistency)));
+                r.CertificateStatus, PlainCertificateStatus(r.CertificateStatus), r.CcsStatus, r.Consistency, PlainFarmConsistency(r.Consistency), r.DirectTlsStatus));
         GridHelper.Bind(_farmGrid, filtered);
         ApplyFarmColumns();
+    }
+
+    private async Task RunDirectFarmTlsProbeAsync()
+    {
+        if (_farmBusy) return;
+        if (_farmRows.Count == 0)
+        {
+            Notify("Click 'Check servers now' first so MICRO knows which servers and hostnames to probe.", "No server list yet");
+            return;
+        }
+
+        _farmBusy = true;
+        UpdateActionButtons();
+        _farmState.Text = "Probing TLS directly against every backend node IP (bypassing load balancer)…";
+        try
+        {
+            var (checkedCount, mismatches, failures) = await _farmService.ProbeFarmNodesDirectlyAsync(_farmRows);
+            if (IsDisposed) return;
+
+            ApplyFarmFilter();
+            _farmState.Text = $"Direct per-node TLS tested {checkedCount} endpoint(s): {mismatches} node mismatch/chain warning(s), {failures} unreachable.";
+        }
+        finally
+        {
+            _farmBusy = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
     }
 
     private void ExportFarmCsv()

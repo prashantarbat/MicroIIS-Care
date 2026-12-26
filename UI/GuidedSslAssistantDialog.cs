@@ -16,7 +16,11 @@ public enum AssistantAction
     FixAllBrokenOrExpiring = 7,
     OpenAcme = 8,
     CheckReachability = 9,
-    OpenSecurityPack = 10
+    OpenSecurityPack = 10,
+    RunAutoPilotFix = 11,
+    OpenIisPatches = 12,
+    SavePdfReport = 13,
+    OpenExpiryRoadmap = 14
 }
 
 /// <summary>
@@ -63,6 +67,10 @@ public sealed class GuidedSslAssistantDialog : Form
     private readonly Button _acmeBtn = new() { Text = "Get free cert (ACME)…" };
     private readonly Button _reachBtn = new() { Text = "Check firewall & DNS…" };
     private readonly Button _securityPackBtn = new() { Text = "Security pack…" };
+    private readonly Button _autoPilotBtn = new() { Text = "Auto-Pilot Batch Fix…" };
+    private readonly Button _patchesBtn = new() { Text = "IIS Security Patches…" };
+    private readonly Button _roadmapBtn = new() { Text = "Expiry Roadmap…" };
+    private readonly Button _pdfBtn = new() { Text = "Save PDF Fix Guide…" };
     private readonly Button _fixAllBtn = new() { Text = "Fix all broken websites…", Visible = false };
 
     public AssistantAction ChosenAction { get; private set; } = AssistantAction.None;
@@ -159,6 +167,10 @@ public sealed class GuidedSslAssistantDialog : Form
         GridHelper.StyleButton(_acmeBtn, minWidth: 175);
         GridHelper.StyleButton(_reachBtn, minWidth: 180);
         GridHelper.StyleButton(_securityPackBtn, minWidth: 145);
+        GridHelper.StyleButton(_autoPilotBtn, minWidth: 175);
+        GridHelper.StyleButton(_patchesBtn, minWidth: 175);
+        GridHelper.StyleButton(_roadmapBtn, minWidth: 155);
+        GridHelper.StyleButton(_pdfBtn, minWidth: 165);
 
         _assignBtn.Click += (_, _) => ChooseSelected(AssistantAction.AssignCertificate);
         _fixAllBtn.Click += (_, _) => Choose(AssistantAction.FixAllBrokenOrExpiring, null);
@@ -169,8 +181,12 @@ public sealed class GuidedSslAssistantDialog : Form
         _acmeBtn.Click += (_, _) => ChooseSelected(AssistantAction.OpenAcme);
         _reachBtn.Click += (_, _) => ChooseSelected(AssistantAction.CheckReachability);
         _securityPackBtn.Click += (_, _) => Choose(AssistantAction.OpenSecurityPack, null);
+        _autoPilotBtn.Click += (_, _) => Choose(AssistantAction.RunAutoPilotFix, null);
+        _patchesBtn.Click += (_, _) => Choose(AssistantAction.OpenIisPatches, null);
+        _roadmapBtn.Click += (_, _) => Choose(AssistantAction.OpenExpiryRoadmap, null);
+        _pdfBtn.Click += (_, _) => Choose(AssistantAction.SavePdfReport, null);
 
-        actionRow.Controls.AddRange([_assignBtn, _fixAllBtn, _verifyBtn, _inspectBtn, _addBtn, _coverageBtn, _acmeBtn, _reachBtn, _securityPackBtn]);
+        actionRow.Controls.AddRange([_assignBtn, _fixAllBtn, _autoPilotBtn, _patchesBtn, _verifyBtn, _inspectBtn, _addBtn, _coverageBtn, _acmeBtn, _reachBtn, _securityPackBtn, _roadmapBtn, _pdfBtn]);
         guidanceBox.Controls.Add(actionRow);
         guidanceBox.Controls.Add(_guidanceBody);
         guidanceBox.Controls.Add(_guidanceTitle);
@@ -186,6 +202,7 @@ public sealed class GuidedSslAssistantDialog : Form
 
         GridHelper.Bind(_grid, rows);
         UpdateGuidance();
+        GridHelper.ApplyAccessibilityIfEnabled(this);
     }
 
     private void UpdateGuidance()

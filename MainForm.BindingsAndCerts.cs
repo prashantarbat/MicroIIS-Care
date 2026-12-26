@@ -117,8 +117,10 @@ public sealed partial class MainForm
         var bindExportBtn = new Button { Text = "Export CSV…" }; bindExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_bindings, this, $"Websites-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
         var snapshotItem = new ToolStripMenuItem("Export Whole Website Snapshot (.zip)…");
         snapshotItem.Click += async (_, _) => await ExportSelectedWebsiteSnapshotAsync();
+        var restoreSnapshotItem = new ToolStripMenuItem("Restore / Clone Website Snapshot (.zip)…");
+        restoreSnapshotItem.Click += (_, _) => OpenRestoreSnapshotDialog();
         var bindMoreBtn = CreateMoreToolsButton(
-            _restartSite, _convertSslMode, _auditProtocols, _checkAllRevocation, _hardenTls, snapshotItem, new ToolStripSeparator(), _removeBinding);
+            _restartSite, _convertSslMode, _auditProtocols, _checkAllRevocation, _hardenTls, snapshotItem, restoreSnapshotItem, new ToolStripSeparator(), _removeBinding);
 
         var bindBar = GridHelper.CreateActionFlowBar(
             DockStyle.Bottom, FlowDirection.RightToLeft,

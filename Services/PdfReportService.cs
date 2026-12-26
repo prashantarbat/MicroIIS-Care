@@ -23,7 +23,9 @@ public static class PdfReportService
         IReadOnlyList<JournalEntry>? JournalEntries = null,
         BaselineDriftReport? BaselineDiff = null,
         IReadOnlyList<FarmBindingRow>? FarmRows = null,
-        TransportProtocolStatus? TransportStatus = null);
+        TransportProtocolStatus? TransportStatus = null,
+        string OrganizationName = "",
+        string ReportFooterText = "");
 
     public static void Export(string path, ReportExportService.SnapshotInput snapshot) =>
         Export(path, BuildFullInput(snapshot, Array.Empty<HealthFinding>(), null, null, null));
@@ -118,6 +120,19 @@ public static class PdfReportService
         try { transport = HttpsPolicyService.ReadHttpTransportStatus(); }
         catch { transport = null; }
 
+        var orgName = "";
+        var footerText = "";
+        try
+        {
+            var s = new AppSettingsService().Load().Settings;
+            orgName = s.OrganizationName;
+            footerText = s.ReportFooterText;
+        }
+        catch
+        {
+            // Defaults when settings cannot be read.
+        }
+
         return new PdfReportInput(
             snapshot,
             detailedFindings,
@@ -129,7 +144,9 @@ public static class PdfReportService
             journal,
             baselineDiff,
             farmRows,
-            transport);
+            transport,
+            orgName,
+            footerText);
     }
 
     public static byte[] BuildPdfBytes(PdfReportInput input)
@@ -146,7 +163,7 @@ public static class PdfReportService
         var cisCompliant = cisApplicable.Count(c => c.Status == CisIisBenchmarkService.Compliant);
         var score = ComputeHealthScore(criticalCount, warningCount, missingPatches, dueRenewals, httpSysIssues);
 
-        var doc = new PdfCanvas(snap.MachineName, snap.GeneratedLocal);
+        var doc = new PdfCanvas(snap.MachineName, snap.GeneratedLocal, input.OrganizationName, input.ReportFooterText);
 
         // 1. Header Banner + Verdict Card + KPI Strip
         doc.DrawTitleHero(snap.MachineName, snap.GeneratedLocal, snap.Ccs.Availability.ToString(), score);
@@ -402,15 +419,16 @@ public static class PdfReportService
                     r.SiteName,
                     string.IsNullOrWhiteSpace(r.HostName) ? r.BindingInformation : r.HostName,
                     r.SslMode,
-                    string.IsNullOrWhiteSpace(r.CertificateThumbprint) ? "-" : r.CertificateThumbprint[..Math.Min(12, r.CertificateThumbprint.Length)] + "...",
-                    r.Consistency
+                    string.IsNullOrWhiteSpace(r.CertificateThumbprint) ? "-" : r.CertificateThumbprint[..Math.Min(10, r.CertificateThumbprint.Length)] + "...",
+                    r.Consistency,
+                    string.IsNullOrWhiteSpace(r.DirectTlsStatus) ? "Not probed" : r.DirectTlsStatus
                 ],
-                r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase) ? PdfTone.Bad
+                r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase) || r.DirectTlsStatus.StartsWith("NODE MISMATCH", StringComparison.OrdinalIgnoreCase) || r.DirectTlsStatus.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) ? PdfTone.Bad
                 : r.Consistency.StartsWith("Present on", StringComparison.OrdinalIgnoreCase) ? PdfTone.Warn : PdfTone.Good)).ToList();
 
             doc.DrawTable(
-                ["Server", "Website", "Host / Binding", "Mode", "Thumbprint", "Consistency"],
-                [75, 92, 118, 58, 72, 108],
+                ["Server", "Website", "Host / Binding", "Mode", "Thumbprint", "Consistency", "Direct Node TLS"],
+                [64, 76, 98, 52, 58, 86, 89],
                 fRows);
         }
 
@@ -577,14 +595,18 @@ public static class PdfReportService
 
         private readonly string _machineName;
         private readonly DateTime _generatedLocal;
+        private readonly string _organizationName;
+        private readonly string _footerText;
         private readonly List<StringBuilder> _pages = [];
         private StringBuilder _cur = null!;
         private double _y;
 
-        public PdfCanvas(string machineName, DateTime generatedLocal)
+        public PdfCanvas(string machineName, DateTime generatedLocal, string organizationName = "", string footerText = "")
         {
             _machineName = Sanitize(machineName);
             _generatedLocal = generatedLocal;
+            _organizationName = Sanitize(organizationName);
+            _footerText = Sanitize(footerText);
             NewPage(firstPage: true);
         }
 
@@ -594,7 +616,10 @@ public static class PdfReportService
         {
             // Navy rounded-feel banner at top of Page 1
             FillRect(Margin, _y, ContentWidth, 64, PdfPalette.DarkNavy);
-            DrawText("MICRO-ISS-Manager  V" + AppInfo.Version, Margin + 14, _y + 22, 16, bold: true, PdfPalette.White);
+            var heroTitle = string.IsNullOrWhiteSpace(_organizationName)
+                ? "MICRO-ISS-Manager  V" + AppInfo.Version
+                : $"{_organizationName}  --  MICRO-ISS-Manager V{AppInfo.Version}";
+            DrawText(TruncateToWidth(heroTitle, 16, ContentWidth - 116), Margin + 14, _y + 22, 16, bold: true, PdfPalette.White);
             DrawText("IIS SSL, Certificate & Server Security Audit Report", Margin + 14, _y + 39, 10, bold: false, PdfPalette.LightBlueText);
             DrawText(
                 $"Server: {server}   |   Generated: {generated:yyyy-MM-dd HH:mm:ss}   |   CCS: {ccsState}",
@@ -847,15 +872,21 @@ public static class PdfReportService
                 var p = _pages[i];
                 if (i > 0)
                 {
-                    AppendText(p, $"MICRO-ISS-Manager V{AppInfo.Version} -- {_machineName}", Margin, 24, 8.0, bold: true, PdfPalette.MutedText);
+                    var hdr = string.IsNullOrWhiteSpace(_organizationName)
+                        ? $"MICRO-ISS-Manager V{AppInfo.Version} -- {_machineName}"
+                        : $"{_organizationName} | MICRO-ISS-Manager V{AppInfo.Version} -- {_machineName}";
+                    AppendText(p, TruncateToWidth(hdr, 8.0, ContentWidth), Margin, 24, 8.0, bold: true, PdfPalette.MutedText);
                     AppendLine(p, Margin, 29, Margin + ContentWidth, 29, PdfPalette.Border, 0.6);
                 }
 
                 var footerY = PageHeight - 24;
                 AppendLine(p, Margin, footerY - 10, Margin + ContentWidth, footerY - 10, PdfPalette.Border, 0.6);
+                var ftr = string.IsNullOrWhiteSpace(_footerText)
+                    ? $"Generated {_generatedLocal:yyyy-MM-dd HH:mm}   |   Zero-Secret Compliance Snapshot"
+                    : $"Generated {_generatedLocal:yyyy-MM-dd HH:mm}   |   {_footerText}";
                 AppendText(
                     p,
-                    $"Generated {_generatedLocal:yyyy-MM-dd HH:mm}   |   Zero-Secret Compliance Snapshot",
+                    TruncateToWidth(ftr, 8.0, ContentWidth - 80),
                     Margin,
                     footerY,
                     8.0,
