@@ -18,11 +18,13 @@ public interface IPatchFeedClient
 public sealed partial class MsrcPatchFeedClient : IPatchFeedClient
 {
     private const string ApiBase = "https://api.msrc.microsoft.com/sug/v2.0/en-US/";
-    private static readonly HttpClient Http = CreateHttpClient();
+    private static HttpClient Http = CreateHttpClient();
+
+    public static void ReloadProxySettings() => Http = CreateHttpClient();
 
     private static HttpClient CreateHttpClient()
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+        var client = new HttpClient(AppSettingsService.CreateHttpHandler()) { Timeout = TimeSpan.FromSeconds(6) };
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"MICRO-ISS-Manager/{AppInfo.Version}");
         return client;

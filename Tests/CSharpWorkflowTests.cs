@@ -625,6 +625,30 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.False(hit.Found);
     }
 
+    [Fact]
+    public void AppSettingsServiceConfiguresCorporateProxyAndAcmeEmailUpdate()
+    {
+        Directory.CreateDirectory(_root);
+        var acmePath = Path.Combine(_root, "acme-managed.json");
+        AcmeClientService.SaveManagedEntry(new AcmeManagedEntry(
+            "Shop", 1, "*:443:shop.example.com", ["shop.example.com"], @"C:\inetpub\shop",
+            "old@example.com", true, "AABB", DateTimeOffset.UtcNow.AddDays(10), DateTimeOffset.UtcNow), acmePath);
+
+        Assert.Equal(1, AcmeClientService.UpdateManagedEmail("new@example.com", acmePath));
+        Assert.Equal("new@example.com", Assert.Single(AcmeClientService.LoadManagedEntries(acmePath)).Email);
+
+        var prodKeyPath = AcmeClientService.GetAccountKeyPath(false);
+        Assert.EndsWith("acme-prod-es256.key", prodKeyPath, StringComparison.OrdinalIgnoreCase);
+
+        using var handler = AppSettingsService.CreateHttpHandler(new AppSettings
+        {
+            OutboundProxyUrl = "http://proxy.corp.local:8080",
+            UseDefaultProxyCredentials = true
+        });
+        Assert.NotNull(handler.Proxy);
+        Assert.True(handler.UseDefaultCredentials);
+    }
+
     private sealed class CancellingFakeUpdateSession : IWindowsUpdateSession
     {
         private readonly CancellationTokenSource _cts;

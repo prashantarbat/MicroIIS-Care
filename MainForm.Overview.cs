@@ -21,6 +21,15 @@ public sealed partial class MainForm
         Font = new Font("Segoe UI", 9.5f),
         LinkBehavior = LinkBehavior.HoverUnderline
     };
+    private readonly LinkLabel _autoScheduleLink = new()
+    {
+        AutoSize = true,
+        Visible = false,
+        Margin = new Padding(14, 9, 4, 4),
+        Font = new Font("Segoe UI", 9.5f),
+        LinkBehavior = LinkBehavior.HoverUnderline
+    };
+    private bool _autoScheduleQueried;
     private int _lastCheckDeltaCount;
     private string _lastCheckDeltaText = "";
     private string _lastCheckPreviousPath = "";
@@ -325,6 +334,7 @@ public sealed partial class MainForm
                 : "Show IT details & full list \u25BE";
         };
         _lastCheckDeltaLink.LinkClicked += (_, _) => OpenLastCheckDelta();
+        _autoScheduleLink.LinkClicked += (_, _) => OpenScheduledAuditDialog();
         var detailsToggleRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -336,6 +346,7 @@ public sealed partial class MainForm
         };
         detailsToggleRow.Controls.Add(_homeDetailsToggle);
         detailsToggleRow.Controls.Add(_lastCheckDeltaLink);
+        detailsToggleRow.Controls.Add(_autoScheduleLink);
 
         var metrics = new FlowLayoutPanel
         {
@@ -574,6 +585,46 @@ public sealed partial class MainForm
         else
         {
             _lastCheckDeltaLink.Visible = false;
+        }
+
+        if (_hasCompletedDiscovery && !_autoScheduleQueried && !_demoMode)
+        {
+            _autoScheduleQueried = true;
+            RefreshAutoSchedulePillAsync();
+        }
+    }
+
+    private async void RefreshAutoSchedulePillAsync()
+    {
+        try
+        {
+            var status = await Task.Run(() => new ScheduledTaskService().Inspect());
+            if (IsDisposed) return;
+
+            if (!string.IsNullOrWhiteSpace(status.Error))
+            {
+                _autoScheduleLink.Visible = false;
+                return;
+            }
+
+            if (status.Exists && status.Enabled)
+            {
+                var parsed = ScheduledTaskService.ParseAuditArguments(status.ArgumentsDisplay);
+                var acmeNote = parsed.AutoRenewAcme ? " + ACME auto-renew" : "";
+                _autoScheduleLink.Text = $"Daily auto-checks: ON ({status.Hour:00}:{status.Minute:00}{acmeNote})";
+                _autoScheduleLink.LinkColor = Color.FromArgb(22, 101, 52);
+            }
+            else
+            {
+                _autoScheduleLink.Text = "Daily auto-checks: OFF \u2014 Turn on\u2026";
+                _autoScheduleLink.LinkColor = Color.FromArgb(37, 99, 235);
+            }
+            _autoScheduleLink.LinkArea = new LinkArea(0, _autoScheduleLink.Text.Length);
+            _autoScheduleLink.Visible = true;
+        }
+        catch
+        {
+            // Leave hidden if Task Scheduler COM cannot be queried.
         }
     }
 

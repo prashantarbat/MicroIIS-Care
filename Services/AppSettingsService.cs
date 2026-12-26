@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Text.Json;
 
 namespace MicronIISSSLManager.Services;
@@ -18,6 +19,8 @@ public sealed record AppSettings
     public bool EasyMode { get; init; } = true;
     public bool ShowWelcomeOnStartup { get; init; } = true;
     public bool MinimizeToTrayMonitor { get; init; } = false;
+    public string OutboundProxyUrl { get; init; } = "";
+    public bool UseDefaultProxyCredentials { get; init; } = true;
 
     public AppSettings Normalized() => this with
     {
@@ -31,7 +34,8 @@ public sealed record AppSettings
         BackupRetentionDays = Math.Clamp(BackupRetentionDays, 0, 3650),
         BackupKeepMinPerTarget = Math.Clamp(BackupKeepMinPerTarget, 1, 100),
         AcmeClientPath = (AcmeClientPath ?? "").Trim(),
-        RemoteServers = (RemoteServers ?? "").Trim()
+        RemoteServers = (RemoteServers ?? "").Trim(),
+        OutboundProxyUrl = (OutboundProxyUrl ?? "").Trim()
     };
 }
 
@@ -155,6 +159,34 @@ public sealed class AppSettingsService
                 }
             }
         }
+    }
+
+    public static HttpClientHandler CreateHttpHandler(AppSettings? settings = null)
+    {
+        var active = (settings ?? new AppSettingsService().Load().Settings).Normalized();
+        var handler = new HttpClientHandler
+        {
+            UseProxy = true,
+            UseDefaultCredentials = active.UseDefaultProxyCredentials
+        };
+
+        if (!string.IsNullOrWhiteSpace(active.OutboundProxyUrl) &&
+            Uri.TryCreate(active.OutboundProxyUrl, UriKind.Absolute, out var proxyUri) &&
+            (proxyUri.Scheme == Uri.UriSchemeHttp || proxyUri.Scheme == Uri.UriSchemeHttps))
+        {
+            handler.Proxy = new WebProxy(proxyUri)
+            {
+                UseDefaultCredentials = active.UseDefaultProxyCredentials
+            };
+        }
+        else
+        {
+            handler.DefaultProxyCredentials = active.UseDefaultProxyCredentials
+                ? CredentialCache.DefaultNetworkCredentials
+                : null;
+        }
+
+        return handler;
     }
 
     public static (bool Ok, string Message) ExportProfileBundle(

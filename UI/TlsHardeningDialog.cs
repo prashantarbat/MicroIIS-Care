@@ -75,8 +75,22 @@ public sealed class TlsHardeningDialog : Form
         restore.Click += (_, _) => RestoreBackup();
         var export = new Button { Text = "Save settings file (.reg)…" };
         export.Click += (_, _) => ExportReg();
+        var restartW3Svc = new Button { Text = "Restart W3SVC…", Enabled = isAdministrator };
+        restartW3Svc.Click += async (_, _) =>
+        {
+            if (MessageBox.Show(this, "Restart IIS Web Publishing Service (W3SVC) now?", "Restart W3SVC",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            restartW3Svc.Enabled = false;
+            var (ok, msg) = await Task.Run(IisService.RestartW3Svc);
+            if (!IsDisposed)
+            {
+                restartW3Svc.Enabled = _isAdministrator;
+                MessageBox.Show(this, msg, ok ? "W3SVC Restarted" : "Restart failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            }
+        };
 
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, apply, restore, export);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, apply, restore, restartW3Svc, export);
         GridHelper.StylePrimaryButton(apply, minWidth: 145);
 
         Controls.Add(_grid);
@@ -103,6 +117,9 @@ public sealed class TlsHardeningDialog : Form
         _state.Text = compatibility
             ? "This level still lets older visitors connect. It turns off very old, unsafe methods (SSL 2.0/3.0, RC4, RC2, 3DES, DES, NULL and MD5) and keeps TLS 1.2 and 1.3. It also adds older safe methods so old browsers and apps can connect. Overview will still warn about TLS 1.0/1.1 while this level is on. MICRON saves a backup copy before any change. Applying or restoring needs administrator rights. Restart IIS or Windows, then run the check again."
             : "This level turns off old, unsafe methods (SSL 2.0/3.0, TLS 1.0/1.1, RC4, RC2, 3DES, DES, NULL and MD5), keeps TLS 1.2 and 1.3, and sets a safer order for cipher suites. This helps stop known attacks on old TLS. It changes the whole computer, not one website. MICRON saves a backup copy before any change. Applying or restoring needs administrator rights. Restart IIS or Windows, then run the check again.";
+
+        if (IisService.IsRebootPendingSinceSchannelChange())
+            _state.Text += " (Windows has not restarted yet since the last SCHANNEL TLS change.)";
 
         RefreshRows();
     }
@@ -154,6 +171,8 @@ public sealed class TlsHardeningDialog : Form
         }
 
         var (applied, error) = TlsHardeningService.Apply(_changes, _store);
+        if (applied > 0)
+            IisService.RecordSchannelChange();
         if (error.Length > 0)
         {
             _journal("TLS hardening", $"SCHANNEL ({ProfileName})", $"Failed after {applied} value(s).", false, error);

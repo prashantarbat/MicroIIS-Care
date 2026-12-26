@@ -43,6 +43,7 @@ public sealed class ServerSafetyPresetDialog : Form
     private readonly Label _statusLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
     private readonly Button _applyBtn = new() { Text = "Apply Security Pack…" };
     private readonly Button _undoTlsBtn = new() { Text = "Undo TLS Change…", Enabled = false };
+    private readonly Button _restartW3SvcBtn = new() { Text = "Restart W3SVC…" };
     private string _lastTlsBackupJson = "";
 
     public bool Changed { get; private set; }
@@ -96,9 +97,12 @@ public sealed class ServerSafetyPresetDialog : Form
         _applyBtn.Click += async (_, _) => await ApplyPresetAsync();
         GridHelper.StyleDangerButton(_undoTlsBtn, minWidth: 155);
         _undoTlsBtn.Click += (_, _) => UndoLastTls();
+        GridHelper.StyleButton(_restartW3SvcBtn, minWidth: 145);
+        _restartW3SvcBtn.Enabled = _isAdmin;
+        _restartW3SvcBtn.Click += async (_, _) => await RestartW3SvcAsync();
         var closeBtn = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         GridHelper.StylePrimaryButton(_applyBtn, minWidth: 185);
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn, _applyBtn, _undoTlsBtn);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn, _applyBtn, _restartW3SvcBtn, _undoTlsBtn);
 
         layout.Controls.Add(intro, 0, 0);
         layout.Controls.Add(banner, 0, 1);
@@ -121,8 +125,12 @@ public sealed class ServerSafetyPresetDialog : Form
         var cisItems = _cisService.Inspect();
         var cisPending = cisItems.Count(i => i.CanApply && i.Status == CisIisBenchmarkService.NotCompliant && i.Id != "4.7");
 
+        var rebootNote = IisService.IsRebootPendingSinceSchannelChange()
+            ? " A Windows reboot has not happened yet since the last SCHANNEL TLS change."
+            : "";
+
         _statusLabel.Text =
-            $"Current status: {tlsMismatches.Count} TLS setting(s) differ from Modern target; {cisPending} safe CIS IIS control(s) are not yet enabled." +
+            $"Current status: {tlsMismatches.Count} TLS setting(s) differ from Modern target; {cisPending} safe CIS IIS control(s) are not yet enabled.{rebootNote}" +
             (_isAdmin ? "" : " Restart as Administrator to apply.");
     }
 
@@ -168,6 +176,8 @@ public sealed class ServerSafetyPresetDialog : Form
 
                 var (applied, tlsError) = TlsHardeningService.Apply(profile, _registry);
                 var ok = string.IsNullOrEmpty(tlsError);
+                if (applied > 0)
+                    IisService.RecordSchannelChange();
                 summary.Add(ok
                     ? $"\u2713 Applied {applied} TLS settings ({profileLabel}; backup: {Path.GetFileName(tlsBackup)})."
                     : $"\u2715 TLS hardening error after {applied} items: {tlsError}");
@@ -238,6 +248,32 @@ public sealed class ServerSafetyPresetDialog : Form
             _lastTlsBackupJson = "";
             _undoTlsBtn.Enabled = false;
             InspectCurrentStatus();
+        }
+    }
+
+    private async Task RestartW3SvcAsync()
+    {
+        if (!_isAdmin) return;
+        if (MessageBox.Show(this, "Restart IIS Web Publishing Service (W3SVC) now? Active HTTP connections will briefly reset.",
+                "Restart W3SVC", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        _restartW3SvcBtn.Enabled = false;
+        _statusLabel.Text = "Restarting IIS service (W3SVC)…";
+        try
+        {
+            var (ok, msg) = await Task.Run(IisService.RestartW3Svc);
+            if (!IsDisposed)
+            {
+                _journal("Restart W3SVC", "IIS", msg, ok, "Triggered from Server Security Pack.");
+                MessageBox.Show(this, msg, ok ? "IIS Restarted" : "Restart failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                InspectCurrentStatus();
+            }
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _restartW3SvcBtn.Enabled = _isAdmin;
         }
     }
 }

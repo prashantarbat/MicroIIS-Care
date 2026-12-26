@@ -21,6 +21,7 @@ public sealed partial class MainForm
     private readonly Button _certDetails = new();
     private readonly ToolStripMenuItem _removeUnusedCert = new();
     private readonly ToolStripMenuItem _cleanAllExpiredCerts = new();
+    private readonly ToolStripMenuItem _assignMatchingSites = new();
     private readonly ToolStripMenuItem _checkAllRevocation = new();
     private readonly ToolStripMenuItem _openCsrCerts = new();
     private readonly ToolStripMenuItem _createSelfSignedCert = new();
@@ -199,11 +200,12 @@ public sealed partial class MainForm
             : RowTone.Good);
         _removeUnusedCert.Text = "Remove an unused certificate…"; _removeUnusedCert.Click += (_, _) => RemoveSelectedUnusedCert();
         _cleanAllExpiredCerts.Text = "Clean up ALL expired unused certificates…"; _cleanAllExpiredCerts.Click += (_, _) => CleanAllExpiredUnusedCerts();
+        _assignMatchingSites.Text = "Put on all matching websites…"; _assignMatchingSites.Click += (_, _) => AssignSelectedCertToMatchingSites();
         _certDetails.Text = "Certificate details…"; _certDetails.Click += (_, _) => InspectSelectedMachineCert();
         _createSelfSignedCert.Text = "Make a test certificate (advanced)…"; _createSelfSignedCert.Click += (_, _) => OpenCreateSelfSignedDialog();
         _openCsrCerts.Text = "Ask a provider for a new certificate (advanced)…"; _openCsrCerts.Click += (_, _) => OpenCsrDialog();
         var certMoreBtn = CreateMoreToolsButton(
-            _openCsrCerts, _createSelfSignedCert, new ToolStripSeparator(), _removeUnusedCert, _cleanAllExpiredCerts);
+            _assignMatchingSites, _openCsrCerts, _createSelfSignedCert, new ToolStripSeparator(), _removeUnusedCert, _cleanAllExpiredCerts);
         var addCertFileBtn = new Button { Text = "Add certificate file…" };
         addCertFileBtn.Click += (_, _) => ImportPfx();
         var certExportBtn = new Button { Text = "Export CSV…" }; certExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_certificates, this, $"Certificates-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
@@ -824,13 +826,18 @@ public sealed partial class MainForm
             }
         }
 
-        if (dialog.LaunchCertificateWizard && preview.Protocol.Equals("https", StringComparison.OrdinalIgnoreCase))
+        if ((dialog.LaunchCertificateWizard || dialog.LaunchAcmeWizard) && preview.Protocol.Equals("https", StringComparison.OrdinalIgnoreCase))
         {
             var added = _bindingRows.FirstOrDefault(b =>
                 string.Equals(b.SiteName, preview.SiteName, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(b.BindingInformation, preview.BindingInformation, StringComparison.OrdinalIgnoreCase));
             if (added is not null)
-                OpenEasyCertificateWizard(added);
+            {
+                if (dialog.LaunchAcmeWizard)
+                    OpenAcmeDialog(added);
+                else
+                    OpenEasyCertificateWizard(added);
+            }
         }
     }
 
@@ -1263,11 +1270,99 @@ public sealed partial class MainForm
             var headerText = $"Checked {results.Count} unique certificate(s) online via CRL/OCSP: {revokedCount} REVOKED, {issueCount} warning/inconclusive.";
             using var reportDlg = new TextReportDialog("Bulk Online Revocation Check (CRL / OCSP)", headerText, string.Join("\r\n\r\n", reportLines));
             reportDlg.ShowDialog(this);
-            _status.Text = headerText;
+        _status.Text = headerText;
         }
         finally
         {
             _probing = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
+    }
+
+    private async void AssignSelectedCertToMatchingSites()
+    {
+        if (!CanChangeBinding()) return;
+        if (_certificates.CurrentRow?.DataBoundItem is not CertificateHygieneRow row)
+        {
+            Notify("Pick a certificate in the list first.", "Nothing selected");
+            return;
+        }
+
+        if (!row.HasPrivateKey.StartsWith("Yes", StringComparison.OrdinalIgnoreCase))
+        {
+            Refuse("This certificate does not have a private key and cannot be bound to IIS websites.", "No private key");
+            return;
+        }
+
+        if (row.IsExpired)
+        {
+            Refuse($"This certificate expired on {row.NotAfter}. Pick a valid certificate.", "Certificate expired");
+            return;
+        }
+
+        using var cert = IisService.FindCertificate(row.Thumbprint, row.StoreName);
+        if (cert is null)
+        {
+            Refuse("Could not load the certificate from LocalMachine store.", "Certificate not found");
+            return;
+        }
+
+        var normalizedTarget = IisService.Normalize(row.Thumbprint);
+        var matching = _bindingRows
+            .Where(b => (b.SslFlags & 2) == 0 &&
+                        !string.IsNullOrWhiteSpace(b.HostName) &&
+                        CertificateService.CoversHost(cert, b.HostName) &&
+                        !string.Equals(IisService.Normalize(b.CertificateThumbprint), normalizedTarget, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (matching.Count == 0)
+        {
+            Notify("No additional non-CCS IIS websites with matching hostnames need this certificate.", "No matching sites");
+            return;
+        }
+
+        var siteList = string.Join("\n", matching.Take(10).Select(b => $"• {b.SiteName} ({b.BindingInformation})"));
+        if (matching.Count > 10)
+            siteList += $"\n… and {matching.Count - 10} more.";
+
+        if (!Confirm(
+                "Assign certificate to all matching websites",
+                $"Apply certificate {row.Thumbprint[..Math.Min(10, row.Thumbprint.Length)]}… ({row.Subject}) to {matching.Count} matching website(s)?\n\n{siteList}\n\nMICRO saves a backup before each binding update and tests TLS afterward."))
+        {
+            return;
+        }
+
+        _rollingBack = true;
+        UpdateActionButtons();
+        _status.Text = $"Assigning certificate to {matching.Count} matching website(s)…";
+        try
+        {
+            var results = await Task.Run(async () =>
+            {
+                var lines = new List<string>();
+                foreach (var b in matching)
+                {
+                    var backup = _iis.AssignCertificate(b, row.Thumbprint, row.StoreName, _backup);
+                    var probe = await _tlsProbe.ProbeAsync(b);
+                    var probeMsg = probe.Succeeded ? $"TLS OK ({probe.TlsVersion})" : probe.Error;
+                    lines.Add($"\u2713 {b.SiteName} ({b.DisplayHost}) — {probeMsg}");
+                    ChangeJournalService.Record("Bulk certificate assignment", $"{b.SiteName} ({b.BindingInformation})",
+                        $"Bound {row.Thumbprint} (backup {backup.RecordName})", probeMsg, true);
+                }
+                return lines;
+            });
+
+            if (IsDisposed) return;
+            Notify($"Updated {results.Count} website(s):\n\n{string.Join("\n", results.Take(12))}", "Matching websites updated");
+            RefreshData();
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) Refuse(ex.Message, "Bulk assignment failed");
+        }
+        finally
+        {
+            _rollingBack = false;
             if (!IsDisposed) UpdateActionButtons();
         }
     }

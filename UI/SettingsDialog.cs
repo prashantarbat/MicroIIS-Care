@@ -15,6 +15,8 @@ public sealed class SettingsDialog : Form
     private readonly NumericUpDown _keepMin = new() { Minimum = 1, Maximum = 100, Width = 110 };
     private readonly TextBox _acmeClientPath = new() { Width = 460 };
     private readonly TextBox _remoteServers = new() { Width = 460, PlaceholderText = "For example: web01, web02.corp.local (leave blank if you only use this computer)" };
+    private readonly TextBox _proxyUrl = new() { Width = 380, PlaceholderText = "Optional corporate HTTP proxy (e.g. http://proxy.corp:8080)" };
+    private readonly CheckBox _proxyDefaultCreds = new() { Text = "Send current Windows credentials to proxy", AutoSize = true };
     private readonly CheckBox _showWelcome = new() { Text = "Show welcome chooser on startup", AutoSize = true };
     private readonly CheckBox _trayMonitor = new() { Text = "Minimize to tray & watch expiry / patch status", AutoSize = true };
 
@@ -29,8 +31,8 @@ public sealed class SettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(880, 710);
-        MinimumSize = new Size(760, 580);
+        ClientSize = new Size(880, 760);
+        MinimumSize = new Size(760, 600);
         BackColor = Color.White;
 
         var norm = current.Normalized();
@@ -41,6 +43,8 @@ public sealed class SettingsDialog : Form
         _keepMin.Value = norm.BackupKeepMinPerTarget;
         _acmeClientPath.Text = norm.AcmeClientPath;
         _remoteServers.Text = norm.RemoteServers;
+        _proxyUrl.Text = norm.OutboundProxyUrl;
+        _proxyDefaultCreds.Checked = norm.UseDefaultProxyCredentials;
         _showWelcome.Checked = norm.ShowWelcomeOnStartup;
         _trayMonitor.Checked = norm.MinimizeToTrayMonitor;
 
@@ -141,6 +145,13 @@ public sealed class SettingsDialog : Form
         AddRow("Other servers to check (optional)", _remoteServers,
             "Type server names separated by commas. Leave this blank if you only use this computer.");
 
+        AddSection("Network & Proxy (Optional)");
+        var proxyPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        proxyPanel.Controls.Add(_proxyUrl);
+        proxyPanel.Controls.Add(_proxyDefaultCreds);
+        AddRow("Corporate proxy for MSRC & ACME", proxyPanel,
+            "Leave URL blank to use Windows system proxy automatically. Used by IIS patch checks and Let's Encrypt ACME requests.");
+
         AddSection("Startup & Desktop Monitor");
         var uxPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         uxPanel.Controls.Add(_showWelcome);
@@ -179,6 +190,8 @@ public sealed class SettingsDialog : Form
             _keepMin.Value = def.BackupKeepMinPerTarget;
             _acmeClientPath.Text = def.AcmeClientPath;
             _remoteServers.Text = def.RemoteServers;
+            _proxyUrl.Text = def.OutboundProxyUrl;
+            _proxyDefaultCreds.Checked = def.UseDefaultProxyCredentials;
             _showWelcome.Checked = def.ShowWelcomeOnStartup;
             _trayMonitor.Checked = def.MinimizeToTrayMonitor;
         };
@@ -276,6 +289,8 @@ public sealed class SettingsDialog : Form
                 BackupKeepMinPerTarget = (int)_keepMin.Value,
                 AcmeClientPath = _acmeClientPath.Text.Trim(),
                 RemoteServers = _remoteServers.Text.Trim(),
+                OutboundProxyUrl = _proxyUrl.Text.Trim(),
+                UseDefaultProxyCredentials = _proxyDefaultCreds.Checked,
                 ShowWelcomeOnStartup = _showWelcome.Checked,
                 MinimizeToTrayMonitor = _trayMonitor.Checked
             }).Normalized();
@@ -292,6 +307,8 @@ public sealed class SettingsDialog : Form
         BackupKeepMinPerTarget = (int)_keepMin.Value,
         AcmeClientPath = _acmeClientPath.Text.Trim(),
         RemoteServers = _remoteServers.Text.Trim(),
+        OutboundProxyUrl = _proxyUrl.Text.Trim(),
+        UseDefaultProxyCredentials = _proxyDefaultCreds.Checked,
         ShowWelcomeOnStartup = _showWelcome.Checked,
         MinimizeToTrayMonitor = _trayMonitor.Checked
     }).Normalized();
@@ -330,6 +347,8 @@ public sealed class SettingsDialog : Form
             _keepMin.Value = imported.BackupKeepMinPerTarget;
             _acmeClientPath.Text = imported.AcmeClientPath;
             _remoteServers.Text = imported.RemoteServers;
+            _proxyUrl.Text = imported.OutboundProxyUrl;
+            _proxyDefaultCreds.Checked = imported.UseDefaultProxyCredentials;
             _showWelcome.Checked = imported.ShowWelcomeOnStartup;
             _trayMonitor.Checked = imported.MinimizeToTrayMonitor;
             ResultSettings = imported;

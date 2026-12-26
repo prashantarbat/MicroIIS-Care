@@ -279,6 +279,65 @@ public static class CertificateDetailService
         return results.OrderByDescending(r => r.HasRevoked).ThenByDescending(r => r.HasFailure).ToList();
     }
 
+    public static (bool Ok, int ImportedCount, string Message) ImportIntermediateCertificateToMachineCa(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return (false, 0, "Selected intermediate certificate file was not found.");
+
+        try
+        {
+            var ext = Path.GetExtension(filePath);
+            var certs = new X509Certificate2Collection();
+            var rawText = ext.Equals(".pem", StringComparison.OrdinalIgnoreCase) ||
+                          ext.Equals(".crt", StringComparison.OrdinalIgnoreCase) ||
+                          ext.Equals(".cer", StringComparison.OrdinalIgnoreCase)
+                ? File.ReadAllText(filePath)
+                : "";
+
+            if (rawText.Contains("-----BEGIN CERTIFICATE-----", StringComparison.Ordinal))
+            {
+                certs.ImportFromPem(rawText);
+            }
+            else if (ext.Equals(".p7b", StringComparison.OrdinalIgnoreCase) || ext.Equals(".p7c", StringComparison.OrdinalIgnoreCase))
+            {
+                var signed = new System.Security.Cryptography.Pkcs.SignedCms();
+                signed.Decode(File.ReadAllBytes(filePath));
+                foreach (var c in signed.Certificates)
+                    certs.Add(c);
+            }
+            else
+            {
+                certs.Add(X509CertificateLoader.LoadCertificateFromFile(filePath));
+            }
+
+            if (certs.Count == 0)
+                return (false, 0, "No certificates were found inside the selected file.");
+
+            using var caStore = new X509Store(StoreName.CertificateAuthority, StoreLocation.LocalMachine);
+            caStore.Open(OpenFlags.ReadWrite);
+            var imported = 0;
+            try
+            {
+                foreach (var cert in certs)
+                {
+                    caStore.Add(cert);
+                    imported++;
+                }
+            }
+            finally
+            {
+                foreach (var cert in certs)
+                    cert.Dispose();
+            }
+
+            return (true, imported, $"Imported {imported} certificate(s) into Windows LocalMachine\\CA (Intermediate Certification Authorities).");
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            return (false, 0, $"Could not import intermediate certificate: {ex.Message}");
+        }
+    }
+
     private static string DescribePublicKey(X509Certificate2 cert, out string warning)
     {
         warning = "";

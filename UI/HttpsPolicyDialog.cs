@@ -37,6 +37,7 @@ public sealed class HttpsPolicyDialog : Form
     };
     private readonly Button _apply = new() { Text = "Apply to web.config…" };
     private readonly Button _undoLast = new() { Text = "Undo This Change…", Enabled = false };
+    private readonly Button _restartSite = new() { Text = "Restart Site / Pool…", Enabled = false };
     private WebConfigBackupRecord? _lastBackup;
 
     /// <summary>True when the web.config was written in this session.</summary>
@@ -94,7 +95,9 @@ public sealed class HttpsPolicyDialog : Form
         _apply.Click += (_, _) => ApplyChange();
         GridHelper.StyleDangerButton(_undoLast, minWidth: 155);
         _undoLast.Click += (_, _) => UndoLastChange();
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, _apply, _undoLast);
+        GridHelper.StyleButton(_restartSite, minWidth: 160);
+        _restartSite.Click += async (_, _) => await RestartSiteAsync();
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, _apply, _restartSite, _undoLast);
 
         Controls.Add(_preview);
         Controls.Add(options);
@@ -177,6 +180,7 @@ public sealed class HttpsPolicyDialog : Form
         Changed = true;
         _lastBackup = result.Backup;
         _undoLast.Enabled = _lastBackup is not null;
+        _restartSite.Enabled = _isAdministrator;
         MessageBox.Show(this, result.Detail, "web.config updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
         UpdatePreview();
     }
@@ -197,6 +201,28 @@ public sealed class HttpsPolicyDialog : Form
             _lastBackup = null;
             _undoLast.Enabled = false;
             UpdatePreview();
+        }
+    }
+
+    private async Task RestartSiteAsync()
+    {
+        if (!_isAdministrator) return;
+        _restartSite.Enabled = false;
+        try
+        {
+            var msg = await Task.Run(() => new IisService().RestartSite(0, _siteName));
+            if (!IsDisposed)
+                MessageBox.Show(this, msg, "Site restarted", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, ex.Message, "Restart failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _restartSite.Enabled = _isAdministrator;
         }
     }
 }

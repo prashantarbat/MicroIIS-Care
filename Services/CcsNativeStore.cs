@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32;
 
 namespace MicronIISSSLManager.Services;
@@ -309,4 +311,34 @@ internal sealed class CcsNativeStore : ICcsConfigStore
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr LocalFree(IntPtr hMem);
+
+    internal static SecureString? TryReadPrivateKeyPassword()
+    {
+        try
+        {
+            using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var ccsKey = baseKey.OpenSubKey(CcsRegistryPath, writable: false);
+            if (ccsKey?.GetValue("PrivateKeyPassword") is not byte[] encrypted || encrypted.Length == 0)
+                return null;
+
+            var plainBytes = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.LocalMachine);
+            try
+            {
+                var passwordText = Encoding.Unicode.GetString(plainBytes).TrimEnd('\0');
+                var secure = new SecureString();
+                foreach (var ch in passwordText)
+                    secure.AppendChar(ch);
+                secure.MakeReadOnly();
+                return secure;
+            }
+            finally
+            {
+                Array.Clear(plainBytes);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

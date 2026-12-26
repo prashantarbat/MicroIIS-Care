@@ -109,6 +109,8 @@ public sealed class AcmeCertificateDialog : Form
     private readonly Button _renewDueBtn = new() { Text = "Renew Due Now" };
     private readonly Button _switchProdBtn = new() { Text = "Switch Staging \u2192 Production" };
     private readonly Button _removeManagedBtn = new() { Text = "Remove Schedule" };
+    private readonly Button _updateEmailBtn = new() { Text = "Update Alert Email…" };
+    private readonly Button _resetKeyBtn = new() { Text = "Reset Local Account Key…" };
 
     private readonly Button _closeBtn = new() { Text = "Close", DialogResult = DialogResult.Cancel };
     private CancellationTokenSource? _cts;
@@ -285,13 +287,17 @@ public sealed class AcmeCertificateDialog : Form
     private void BuildManagedTab(TabPage tab)
     {
         var banner = GridHelper.CreateBanner(_managedSummary, shaded: true);
-        GridHelper.StylePrimaryButton(_renewDueBtn, minWidth: 140);
-        GridHelper.StyleButton(_switchProdBtn, minWidth: 205);
-        GridHelper.StyleDangerButton(_removeManagedBtn, minWidth: 140);
+        GridHelper.StylePrimaryButton(_renewDueBtn, minWidth: 135);
+        GridHelper.StyleButton(_switchProdBtn, minWidth: 195);
+        GridHelper.StyleButton(_updateEmailBtn, minWidth: 155);
+        GridHelper.StyleButton(_resetKeyBtn, minWidth: 175);
+        GridHelper.StyleDangerButton(_removeManagedBtn, minWidth: 135);
 
         _renewDueBtn.Enabled = _isAdmin;
         _renewDueBtn.Click += async (_, _) => await RenewDueManagedAsync();
         _switchProdBtn.Click += (_, _) => SwitchSelectedToProduction();
+        _updateEmailBtn.Click += (_, _) => UpdateAllManagedEmail();
+        _resetKeyBtn.Click += (_, _) => ResetAccountKeyUi();
         _removeManagedBtn.Click += (_, _) => RemoveSelectedManaged();
 
         var bar = GridHelper.CreateActionFlowBar(
@@ -299,6 +305,8 @@ public sealed class AcmeCertificateDialog : Form
             FlowDirection.LeftToRight,
             _renewDueBtn,
             _switchProdBtn,
+            _updateEmailBtn,
+            _resetKeyBtn,
             _removeManagedBtn);
 
         GridHelper.Configure(_managedGrid);
@@ -329,12 +337,68 @@ public sealed class AcmeCertificateDialog : Form
             .ToList();
 
         GridHelper.Bind(_managedGrid, rows);
-        _managedSummary.Text = rows.Count == 0
+        var prodKeyExists = File.Exists(AcmeClientService.GetAccountKeyPath(false, _customDirBox.Text));
+        var stagKeyExists = File.Exists(AcmeClientService.GetAccountKeyPath(true, _customDirBox.Text));
+        _managedSummary.Text = (rows.Count == 0
             ? "No managed ACME renewal profiles saved yet."
-            : $"{rows.Count} managed profile(s) in acme-managed.json (renewed automatically when '--renew-acme' is enabled in Daily Audits).";
+            : $"{rows.Count} managed profile(s) in acme-managed.json (renewed automatically when '--renew-acme' is enabled).") +
+            $" Account keys: Production={(prodKeyExists ? "Present" : "Not created")}, Staging={(stagKeyExists ? "Present" : "Not created")}.";
 
         _switchProdBtn.Enabled = rows.Count > 0;
+        _updateEmailBtn.Enabled = rows.Count > 0;
         _removeManagedBtn.Enabled = rows.Count > 0;
+    }
+
+    private void UpdateAllManagedEmail()
+    {
+        var entries = AcmeClientService.LoadManagedEntries();
+        var current = entries.Count > 0 ? entries[0].Email : _emailBox.Text.Trim();
+        using var dlg = new Form
+        {
+            Text = "Update ACME Alert Email",
+            Width = 460,
+            Height = 165,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent,
+            BackColor = Color.White,
+            Padding = new Padding(14)
+        };
+        var box = new TextBox { Dock = DockStyle.Top, Text = current, PlaceholderText = "alerts@example.com" };
+        var ok = new Button { Text = "Save Email", DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
+        GridHelper.StylePrimaryButton(ok, minWidth: 110);
+        var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel);
+        dlg.Controls.Add(box);
+        dlg.Controls.Add(bar);
+        dlg.AcceptButton = ok;
+        dlg.CancelButton = cancel;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var count = AcmeClientService.UpdateManagedEmail(box.Text.Trim());
+        ReloadManagedGrid();
+        MessageBox.Show(this, $"Updated alert email on {count} managed ACME profile(s).", "Alert email updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ResetAccountKeyUi()
+    {
+        var useStaging = _stagingRadio.Checked;
+        var customDir = _customDirBox.Text.Trim();
+        var keyPath = AcmeClientService.GetAccountKeyPath(useStaging, customDir);
+        if (!File.Exists(keyPath))
+        {
+            MessageBox.Show(this, "No saved ACME account key exists yet for the currently selected server mode.", "No key found", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        if (MessageBox.Show(this,
+                $"Delete local protected ACME account key?\n\n{keyPath}\n\nA fresh ES256 key will be generated on your next certificate request.",
+                "Reset ACME account key", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        AcmeClientService.ResetAccountKey(useStaging, customDir);
+        ReloadManagedGrid();
     }
 
     private async Task RunPort80TestAsync()
@@ -485,9 +549,20 @@ public sealed class AcmeCertificateDialog : Form
         if (!string.IsNullOrWhiteSpace(choice.PhysicalPath))
             _siteRootBox.Text = choice.PhysicalPath;
 
-        _attachBindingCheckbox.Enabled = _isAdmin && choice.Binding is not null && (choice.Binding.SslFlags & 2) == 0;
+        _attachBindingCheckbox.Enabled = _isAdmin && choice.Binding is not null;
         if (!_attachBindingCheckbox.Enabled)
+        {
             _attachBindingCheckbox.Checked = false;
+        }
+        else if (choice.Binding is { } b && (b.SslFlags & 2) != 0)
+        {
+            _attachBindingCheckbox.Text = "Save new .pfx into Shared Certificate Folder (CCS) and test TLS";
+            _attachBindingCheckbox.Checked = true;
+        }
+        else
+        {
+            _attachBindingCheckbox.Text = "Automatically attach the new certificate to the selected HTTPS binding and test TLS";
+        }
     }
 
     private void BrowseSiteFolder()
@@ -685,12 +760,22 @@ public sealed class AcmeCertificateDialog : Form
             var finalSummary = $"Certificate installed to LocalMachine\\My.\r\nThumbprint: {res.Thumbprint}\r\nExpires: {res.NotAfter:yyyy-MM-dd}";
             var picked = _sitePicker.SelectedItem as TargetSiteChoice;
 
-            if (_attachBindingCheckbox.Checked &&
-                picked?.Binding is { } target &&
-                (target.SslFlags & 2) == 0)
+            if (_attachBindingCheckbox.Checked && picked?.Binding is { } target)
             {
-                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Attaching certificate to IIS site '{target.SiteName}' ({target.BindingInformation})...{Environment.NewLine}");
-                await Task.Run(() => _iis.AssignCertificate(target, res.Thumbprint, "My", _backup));
+                if ((target.SslFlags & 2) != 0 && res.IssuedPfxBytes is { Length: > 0 })
+                {
+                    _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Saving certificate into Central Certificate Store (CCS) for '{target.DisplayHost}'...{Environment.NewLine}");
+                    var ccsRes = await Task.Run(() => AcmeClientService.DeployPfxToCcsBinding(target, res.IssuedPfxBytes, domains, _backup));
+                    var ccsNote = ccsRes.Ok ? ccsRes.Detail : $"CCS warning: {ccsRes.Error}";
+                    _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {ccsNote}{Environment.NewLine}");
+                    finalSummary += "\r\n\r\n" + ccsNote;
+                }
+                else if ((target.SslFlags & 2) == 0)
+                {
+                    _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Attaching certificate to IIS site '{target.SiteName}' ({target.BindingInformation})...{Environment.NewLine}");
+                    await Task.Run(() => _iis.AssignCertificate(target, res.Thumbprint, "My", _backup));
+                }
+
                 var probe = await _tlsProbe.ProbeAsync(target, CancellationToken.None);
                 var tlsNote = probe.Succeeded
                     ? $"Live TLS verified ({probe.TlsVersion}, {probe.ChainStatus})."
@@ -724,6 +809,9 @@ public sealed class AcmeCertificateDialog : Form
             }
 
             MessageBox.Show(this, finalSummary, "ACME certificate ready", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+            if (!req.UseStaging && !req.UseDns01 && _isAdmin)
+                OfferAutoRenewalTaskIfUnconfigured();
         }
         finally
         {
@@ -747,4 +835,42 @@ public sealed class AcmeCertificateDialog : Form
         Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
         Margin = new Padding(0, 7, 8, 7)
     };
+
+    private void OfferAutoRenewalTaskIfUnconfigured()
+    {
+        var sched = new ScheduledTaskService();
+        var current = sched.Inspect();
+        var parsed = ScheduledTaskService.ParseAuditArguments(current.ArgumentsDisplay);
+        if (current.Exists && current.Enabled && parsed.AutoRenewAcme)
+            return;
+
+        if (MessageBox.Show(
+                this,
+                "Let's Encrypt certificates expire every 90 days.\r\n\r\n" +
+                "Turn on automatic daily renewal in Windows Task Scheduler now so MICRO renews this certificate automatically before it expires?",
+                "Enable automatic certificate renewal?",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        var cfg = new ScheduledAuditConfig(
+            Enabled: true,
+            Daily: current.Exists ? current.IsDaily : true,
+            Hour: current.Exists ? current.Hour : 8,
+            Minute: current.Exists ? current.Minute : 0,
+            IncludeTlsProbe: current.Exists ? parsed.IncludeTlsProbe : true,
+            IncludeTlsAudit: current.Exists && parsed.IncludeTlsAudit,
+            FailOnWarning: current.Exists ? parsed.FailOnWarning : true,
+            WebhookUrl: current.Exists ? parsed.WebhookUrl : "",
+            AutoRenewAcme: true);
+
+        var (ok, err) = sched.Save(cfg);
+        if (!ok)
+            MessageBox.Show(this, $"Could not enable automatic renewal task: {err}", "Task Scheduler note", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        else
+            _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Enabled Windows Task Scheduler auto-renewal (--renew-acme).{Environment.NewLine}");
+    }
 }

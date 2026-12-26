@@ -21,10 +21,22 @@ public sealed class AddBindingDialog : Form
         Checked = false,
         AutoSize = true
     };
-    private readonly CheckBox _launchCertWizard = new()
+    private readonly RadioButton _nextStepCertWizard = new()
     {
-        Text = "Right after adding, open the 3-step Certificate Wizard to attach a certificate",
+        Text = "Right after adding, open 3-step Certificate Wizard (.pfx or test cert)",
         Checked = true,
+        AutoSize = true
+    };
+    private readonly RadioButton _nextStepAcme = new()
+    {
+        Text = "Right after adding, get a free public Let's Encrypt certificate (ACME)",
+        Checked = false,
+        AutoSize = true
+    };
+    private readonly RadioButton _nextStepNone = new()
+    {
+        Text = "Just add the address (attach certificate later)",
+        Checked = false,
         AutoSize = true
     };
     private readonly Label _state = new();
@@ -32,15 +44,16 @@ public sealed class AddBindingDialog : Form
     /// <summary>The checked binding to add. It is set only when the operator confirms.</summary>
     public BindingChangePreview? Preview { get; private set; }
     public bool ApplyHttpsRedirectAndHsts => SelectedProtocol == "https" && _addRedirectAndHsts.Checked;
-    public bool LaunchCertificateWizard => SelectedProtocol == "https" && _launchCertWizard.Checked;
+    public bool LaunchCertificateWizard => SelectedProtocol == "https" && _nextStepCertWizard.Checked;
+    public bool LaunchAcmeWizard => SelectedProtocol == "https" && _nextStepAcme.Checked;
 
     public AddBindingDialog(IReadOnlyList<string> siteNames, string defaultSite, string defaultHost = "")
     {
         Text = "Add a website address (binding)";
         GridHelper.ApplyAppIcon(this);
         Width = 620;
-        Height = 470;
-        MinimumSize = new Size(520, 380);
+        Height = 520;
+        MinimumSize = new Size(540, 440);
         StartPosition = FormStartPosition.CenterParent;
 
         _state.Text = "A binding tells IIS which web address and port this website uses. Fill in the fields below in order. Nothing is saved until you click 'Review and add…' and say yes.";
@@ -54,7 +67,9 @@ public sealed class AddBindingDialog : Form
             var isHttps = SelectedProtocol == "https";
             _port.Value = isHttps ? 443 : 80;
             _addRedirectAndHsts.Enabled = isHttps;
-            _launchCertWizard.Enabled = isHttps;
+            _nextStepCertWizard.Enabled = isHttps;
+            _nextStepAcme.Enabled = isHttps;
+            _nextStepNone.Enabled = isHttps;
         };
 
         if (!string.IsNullOrWhiteSpace(defaultHost))
@@ -85,7 +100,11 @@ public sealed class AddBindingDialog : Form
         AddRow(fields, 4, "5. Web address (for example shop.example.com):", _hostName);
 
         fields.Controls.Add(_addRedirectAndHsts, 1, 5);
-        fields.Controls.Add(_launchCertWizard, 1, 6);
+        var nextPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 0) };
+        nextPanel.Controls.Add(_nextStepCertWizard);
+        nextPanel.Controls.Add(_nextStepAcme);
+        nextPanel.Controls.Add(_nextStepNone);
+        fields.Controls.Add(nextPanel, 1, 6);
 
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
         var add = new Button { Text = "Review and add…" };

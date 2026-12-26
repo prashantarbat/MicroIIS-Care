@@ -367,6 +367,72 @@ public sealed class IisService
             : $"Restarted site '{site.Name}'.";
     }
 
+    public static (bool Ok, string Message) RestartW3Svc()
+    {
+        try
+        {
+            var netExe = Path.Combine(Environment.SystemDirectory, "net.exe");
+            foreach (var action in new[] { "stop w3svc /y", "start w3svc" })
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(netExe, action)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using var proc = System.Diagnostics.Process.Start(psi)
+                    ?? throw new InvalidOperationException($"Failed to start net.exe {action}.");
+                var stderr = proc.StandardError.ReadToEnd();
+                proc.WaitForExit(30000);
+                // net stop w3svc returns 2 if service is already stopped; allow start to proceed.
+                if (proc.ExitCode != 0 && !(action.StartsWith("stop", StringComparison.Ordinal) && proc.ExitCode == 2))
+                    return (false, $"net.exe {action} exited with code {proc.ExitCode}: {stderr.Trim()}");
+            }
+            return (true, "Restarted Windows IIS Web Publishing Service (W3SVC).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not restart W3SVC: {ex.Message}");
+        }
+    }
+
+    private static string SchannelStampPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "MICRON",
+        "IIS-SSL-Manager",
+        "tls-hardening-applied.txt");
+
+    public static void RecordSchannelChange()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(SchannelStampPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(SchannelStampPath, DateTimeOffset.UtcNow.ToString("O"));
+        }
+        catch
+        {
+            // Non-fatal if %ProgramData% is locked.
+        }
+    }
+
+    public static bool IsRebootPendingSinceSchannelChange()
+    {
+        try
+        {
+            if (!File.Exists(SchannelStampPath)) return false;
+            var txt = File.ReadAllText(SchannelStampPath).Trim();
+            if (!DateTimeOffset.TryParse(txt, out var stamp)) return false;
+            var bootUtc = DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
+            return stamp > bootUtc;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static IReadOnlyList<string> AnalyzeBindingHealth(
         IReadOnlyList<BindingRecord> bindings,
         HttpSysSslDiscovery httpSys,

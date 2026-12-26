@@ -128,7 +128,31 @@ public sealed class CertificateDetailsDialog : Form
             }
         };
 
-        var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn);
+        var isPartialChain = details.ChainSummary.Contains("PartialChain", StringComparison.OrdinalIgnoreCase) ||
+                             details.Warnings.Any(w => w.Contains("PartialChain", StringComparison.OrdinalIgnoreCase) ||
+                                                       w.Contains("incomplete", StringComparison.OrdinalIgnoreCase));
+
+        var repairCaBtn = new Button
+        {
+            Text = "Import Intermediate CA (.cer/.p7b)…",
+            Visible = isPartialChain
+        };
+        GridHelper.StyleButton(repairCaBtn, minWidth: 230);
+        repairCaBtn.Click += (_, _) =>
+        {
+            using var ofd = new OpenFileDialog
+            {
+                Title = "Pick missing Intermediate CA certificate (.cer, .crt, .pem, .p7b)",
+                Filter = "Certificate Files (*.cer;*.crt;*.pem;*.p7b)|*.cer;*.crt;*.pem;*.p7b|All Files (*.*)|*.*"
+            };
+            if (ofd.ShowDialog(this) != DialogResult.OK) return;
+            var (ok, _, msg) = CertificateDetailService.ImportIntermediateCertificateToMachineCa(ofd.FileName);
+            if (ok)
+                ChangeJournalService.Record("Import Intermediate CA", details.Thumbprint, msg, "Installed in LocalMachine\\CA.", true);
+            MessageBox.Show(this, msg, ok ? "Intermediate CA installed" : "Import failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        };
+
+        var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn, repairCaBtn);
 
         Controls.Add(box);
         Controls.Add(toggleBar);
@@ -151,6 +175,8 @@ public sealed class CertificateDetailsDialog : Form
         };
         if (d.Warnings.Count > 0)
             lines.Add($"Note: {string.Join(" ", d.Warnings)}");
+        if (d.ChainSummary.Contains("PartialChain", StringComparison.OrdinalIgnoreCase))
+            lines.Add("Tip: PartialChain means an Intermediate CA certificate is missing on this server — phones and non-Windows browsers may reject HTTPS until you import it.");
         return string.Join(Environment.NewLine, lines);
     }
 

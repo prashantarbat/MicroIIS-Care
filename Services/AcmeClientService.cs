@@ -28,7 +28,8 @@ public sealed record AcmeOrderResult(
     DateTimeOffset NotAfter,
     IReadOnlyList<string> Domains,
     string OrderUrl,
-    IReadOnlyList<string> LogLines);
+    IReadOnlyList<string> LogLines,
+    byte[]? IssuedPfxBytes = null);
 
 public sealed record AcmeManagedEntry(
     string SiteName,
@@ -80,8 +81,8 @@ public sealed partial class AcmeClientService
         }
         else
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("MICRO-ISS-Manager/0.1.0");
+            var client = new HttpClient(AppSettingsService.CreateHttpHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd($"MICRO-ISS-Manager/{AppInfo.Version}");
             _http = client;
             _ownsHttp = true;
         }
@@ -355,7 +356,8 @@ public sealed partial class AcmeClientService
                 installed.NotAfter,
                 domains,
                 orderUrl,
-                logs);
+                logs,
+                pfxBytes);
         }
         catch (OperationCanceledException)
         {
@@ -879,10 +881,18 @@ public sealed partial class AcmeClientService
                 string.Equals(b.BindingInformation, entry.BindingInformation, StringComparison.OrdinalIgnoreCase));
 
             var boundNote = "Installed to LocalMachine\\My.";
-            if (targetBinding is not null && (targetBinding.SslFlags & 2) == 0)
+            if (targetBinding is not null)
             {
-                iis.AssignCertificate(targetBinding, result.Thumbprint, "My", backup);
-                boundNote = $"Bound to '{targetBinding.SiteName}' ({targetBinding.BindingInformation}).";
+                if ((targetBinding.SslFlags & 2) != 0 && result.IssuedPfxBytes is { Length: > 0 })
+                {
+                    var ccsRes = DeployPfxToCcsBinding(targetBinding, result.IssuedPfxBytes, entry.Domains, backup);
+                    boundNote = ccsRes.Ok ? ccsRes.Detail : $"CCS warning: {ccsRes.Error}";
+                }
+                else if ((targetBinding.SslFlags & 2) == 0)
+                {
+                    iis.AssignCertificate(targetBinding, result.Thumbprint, "My", backup);
+                    boundNote = $"Bound to '{targetBinding.SiteName}' ({targetBinding.BindingInformation}).";
+                }
             }
 
             var updated = entry with
@@ -1051,6 +1061,97 @@ public sealed partial class AcmeClientService
         {
             return (false, "", default);
         }
+    }
+
+    public static (bool Ok, string Error, string Detail) DeployPfxToCcsBinding(
+        BindingRecord binding,
+        byte[] pfxBytes,
+        IReadOnlyList<string> domains,
+        BackupService backup)
+    {
+        var host = !string.IsNullOrWhiteSpace(binding.HostName)
+            ? binding.HostName.Trim()
+            : domains.Count > 0 ? domains[0] : "";
+        if (host.Length == 0)
+            return (false, "Cannot save CCS file because this binding has no hostname.", "");
+
+        var ccs = new CcsService().ReadState();
+        if (ccs.StorePath.Length == 0)
+            return (false, "Central Certificate Store folder path is not configured.", "");
+
+        using var storePassword = ccs.HasPrivateKeyPassword ? CcsNativeStore.TryReadPrivateKeyPassword() : null;
+        var plainPwd = storePassword is null ? "" : PfxFile.Reveal(storePassword);
+        byte[] bytesToWrite = pfxBytes;
+        if (!string.IsNullOrEmpty(plainPwd))
+        {
+            var col = X509CertificateLoader.LoadPkcs12Collection(pfxBytes, "", X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
+            try
+            {
+                bytesToWrite = col.Export(X509ContentType.Pfx, plainPwd) ?? pfxBytes;
+            }
+            finally
+            {
+                foreach (var c in col) c.Dispose();
+            }
+        }
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"micron-ccs-acme-{Guid.NewGuid():N}.pfx");
+        try
+        {
+            File.WriteAllBytes(tempFile, bytesToWrite);
+            var ccsFiles = new CcsFileService(backup);
+            var preview = ccsFiles.Inspect(tempFile, host, ccs.StorePath, storePassword, allowReplace: true);
+            if (!preview.Ok)
+                return (false, preview.Error, "");
+
+            var applied = ccsFiles.Apply(preview);
+            return applied.Ok
+                ? (true, "", $"Updated CCS file '{preview.FileName}' in {ccs.StorePath}.")
+                : (false, applied.Error, "");
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
+    }
+
+    public static string GetAccountKeyPath(bool staging, string customDirectoryUrl = "")
+    {
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MicronIISSSLManager");
+        string fileName;
+        if (!string.IsNullOrWhiteSpace(customDirectoryUrl))
+        {
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(customDirectoryUrl.Trim().ToLowerInvariant())))[..12];
+            fileName = $"acme-custom-{hash}-es256.key";
+        }
+        else
+        {
+            fileName = staging ? "acme-staging-es256.key" : "acme-prod-es256.key";
+        }
+        return Path.Combine(dir, fileName);
+    }
+
+    public static bool ResetAccountKey(bool staging, string customDirectoryUrl = "")
+    {
+        var path = GetAccountKeyPath(staging, customDirectoryUrl);
+        if (!File.Exists(path)) return false;
+        File.Delete(path);
+        return true;
+    }
+
+    public static int UpdateManagedEmail(string newEmail, string? registryPath = null)
+    {
+        var path = registryPath ?? DefaultManagedRegistryPath;
+        var list = LoadManagedEntries(path);
+        if (list.Count == 0) return 0;
+        var updated = list.Select(e => e with { Email = newEmail.Trim() }).ToList();
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllText(path, JsonSerializer.Serialize(updated, JsonIndented));
+        return updated.Count;
     }
 
     private static byte[] DecodeBase64UrlOrStandard(string input)

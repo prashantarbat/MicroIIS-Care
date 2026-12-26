@@ -153,6 +153,18 @@ public sealed class MainFormSmokeTests
                 using var welcomeDlg = new WelcomeDialog();
                 _ = welcomeDlg.Handle;
 
+                using var settingsDlg = new SettingsDialog(new MicronIISSSLManager.Services.AppSettings());
+                _ = settingsDlg.Handle;
+
+                using var partialChainDetails = new CertificateDetailsDialog(new MicronIISSSLManager.Services.CertificateDetails(
+                    "LocalMachine\\My", "CN=shop.example", "CN=Test Int CA", "CCDD", "02",
+                    "2026-01-01", "2027-01-01", "SHA256", "RSA 2048", "Yes", "KeyEncipherment",
+                    "ServerAuth", ["shop.example"], ["CN=shop.example"], "PartialChain (offline)", ["Chain incomplete: PartialChain"]));
+                _ = partialChainDetails.Handle;
+                Assert.Contains(
+                    partialChainDetails.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(c.Controls.Cast<Control>())).OfType<Button>(),
+                    b => b.Text.Contains("Intermediate CA", StringComparison.Ordinal));
+
                 var demoModeField = form.GetType().GetField("_demoMode", flags)!;
                 var bindingRowsField = form.GetType().GetField("_bindingRows", flags)!;
                 var toggleDemo = form.GetType().GetMethod("ToggleDemoMode", flags)!;

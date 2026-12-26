@@ -50,10 +50,23 @@ internal static partial class Program
             }
         }
 
+        using var singleMutex = new Mutex(initiallyOwned: true, @"Local\MICRO_ISS_Manager_SingleInstance", out var createdNew);
+        if (!createdNew)
+        {
+            if (EventWaitHandle.TryOpenExisting(@"Local\MICRO_ISS_Manager_Wakeup", out var wake))
+            {
+                using (wake)
+                    wake.Set();
+            }
+            return 0;
+        }
+
+        using var wakeupEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MICRO_ISS_Manager_Wakeup");
+
         ApplicationConfiguration.Initialize();
         InstallCrashHandlers();
         AppLog.Prune();
-        Application.Run(new MainForm());
+        Application.Run(new MainForm(null, wakeupEvent));
         return 0;
     }
 }

@@ -109,11 +109,12 @@ public sealed partial class MainForm : Form
     private bool _readinessBusy;
     private bool _allowRealExit;
     private NotifyIcon? _trayIcon;
+    private RegisteredWaitHandle? _wakeupRegistration;
     private readonly System.Windows.Forms.Timer _trayTimer = new() { Interval = 3_600_000 };
 
-    public MainForm() : this(null) { }
+    public MainForm() : this(null, null) { }
 
-    internal MainForm(UiResumeState? resumeState)
+    internal MainForm(UiResumeState? resumeState, EventWaitHandle? wakeupEvent = null)
     {
         _resumeState = resumeState;
         var settingsLoad = _settingsService.Load();
@@ -264,8 +265,29 @@ public sealed partial class MainForm : Form
         ConfigureHandoffWatcher();
         _trayTimer.Tick += (_, _) => OnTrayMonitorTick();
         ConfigureTrayMonitor();
+        if (wakeupEvent is not null)
+        {
+            _wakeupRegistration = ThreadPool.RegisterWaitForSingleObject(
+                wakeupEvent,
+                (_, _) =>
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke(() =>
+                    {
+                        if (IsDisposed) return;
+                        Show();
+                        WindowState = FormWindowState.Normal;
+                        Activate();
+                    });
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+
         FormClosed += (_, _) =>
         {
+            _wakeupRegistration?.Unregister(null);
             _handoffDebounce.Stop();
             _handoffDebounce.Dispose();
             _handoffWatcher?.Dispose();
@@ -680,6 +702,7 @@ public sealed partial class MainForm : Form
         _checkAllRevocation.Enabled = !_probing;
         _removeUnusedCert.Enabled = canMutate;
         _cleanAllExpiredCerts.Enabled = canMutate;
+        _assignMatchingSites.Enabled = canMutate;
         _syncHttpSys.Enabled = canMutate;
         _deleteOrphanMapping.Enabled = canMutate;
         _ccsConfigure.Enabled = canMutate;
@@ -1602,6 +1625,7 @@ public sealed partial class MainForm : Form
         _farmServersBox.Text = string.IsNullOrWhiteSpace(_settings.RemoteServers) ? Environment.MachineName : _settings.RemoteServers;
         ConfigureHandoffWatcher();
         ConfigureTrayMonitor();
+        MsrcPatchFeedClient.ReloadProxySettings();
         RefreshData();
     }
 
@@ -1744,6 +1768,7 @@ public sealed partial class MainForm : Form
     {
         using var dlg = new ScheduledAuditDialog(IsAdministrator());
         dlg.ShowDialog(this);
+        RefreshAutoSchedulePillAsync();
     }
 
     private void OpenServerSafetyPreset()
@@ -1792,7 +1817,11 @@ public sealed partial class MainForm : Form
             new("Fix a Problem Step by Step…", "Home", "guided assistant help broken ssl", OpenGuidedAssistant),
             new("Problems List (Findings)…", "Diagnostics", "findings errors warnings issues", ShowHealthFindings),
             new("Verify TLS Live (All Websites)", "Diagnostics", "tls sni handshake verify probe", VerifyTlsAll),
+            new("Check All Chains Online (CRL/OCSP)…", "Diagnostics", "crl ocsp revocation chain online", CheckAllRevocationOnline),
+            new("Audit TLS Protocols & Ciphers (Selected)…", "Diagnostics", "tls 1.0 1.1 cipher suite audit", AuditSelectedBindingTls),
             new("Check External Reachability (DNS / Firewall / TLS)…", "Diagnostics", "dns port 443 firewall nat external", OpenExternalReachabilityCheck),
+            new("Clean Up ALL Expired Unused Certificates…", "Certificates", "cleanup purge expired archive cert", CleanAllExpiredUnusedCerts),
+            new("Move Website Content Folder…", "Actions", "move migrate drive robocopy physical path", () => _ = MoveSelectedWebsiteContentAsync()),
             new("Apply Recommended Server Security Pack…", "Hardening", "tls schannel cis recommended pack", OpenServerSafetyPreset),
             new("CIS IIS 10 Hardening Checklist…", "Hardening", "cis benchmark applicationhost config", OpenCisChecklist),
             new("Harden TLS / Cipher Suites (SCHANNEL)…", "Hardening", "tls 1.2 1.3 cipher rc4 schannel", OpenTlsHardening),
@@ -1805,10 +1834,14 @@ public sealed partial class MainForm : Form
             new("Switch Simple View / IT Pro View", "View", "easy simple pro mode tabs", ToggleViewMode),
             new("Check Websites Now (Refresh IIS)", "Actions", "refresh scan iis f5", RefreshData),
             new("Open Tab: Home", "Navigation", "home overview dashboard", () => _tabs.SelectedTab = _homeTab),
-            new("Open Tab: Secure Websites (HTTPS Bindings)", "Navigation", "bindings sites ports sni", () => _tabs.SelectedTab = _bindTab),
+            new("Open Tab: My Websites (HTTPS Bindings)", "Navigation", "bindings sites ports sni", () => _tabs.SelectedTab = _bindTab),
+            new("Open Tab: My Certificates", "Navigation", "certificates store localmachine", () => _tabs.SelectedTab = _certTab),
+            new("Open Tab: What Visitors See (HTTP.sys)", "Navigation", "http.sys netsh sslcert mappings", () => _tabs.SelectedTab = _mapTab),
+            new("Open Tab: Shared Folder (CCS)", "Navigation", "ccs central certificate store", () => _tabs.SelectedTab = _ccsTab),
             new("Open Tab: Expiring Soon (Renewals)", "Navigation", "renewals expiring handoff", () => _tabs.SelectedTab = _renewalTab),
             new("Open Tab: Undo a Change (Backups)", "Navigation", "backups rollback undo restore", () => _tabs.SelectedTab = _backupTab),
             new("Open Tab: Other Servers (Farm)", "Navigation", "farm multi server drift", () => _tabs.SelectedTab = _farmTab),
+            new("Open Tab: Unsafe Web Addresses (HTTP Coverage)", "Navigation", "http coverage plain http redirect hsts", () => _tabs.SelectedTab = _coverageTab),
             new("Open Help & Documentation…", "Help", "help f1 manual docs", () => ShowHelp(HelpTopicKey.Overview))
         };
 
