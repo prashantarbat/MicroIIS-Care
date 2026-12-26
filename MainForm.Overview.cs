@@ -242,6 +242,11 @@ public sealed partial class MainForm
             "Apply modern TLS security protocols plus safe CIS IIS hardening settings together with automatic backup.",
             "Apply Security Pack\u2026",
             OpenServerSafetyPreset));
+        workflows.Controls.Add(CreateDashboardWorkflow(
+            "7. Download PDF Audit Report",
+            "Create a shareable multi-page PDF showing your Health Score, CVE patches, problems found, and step-by-step fix instructions.",
+            "Save PDF Report\u2026",
+            ExportPdfReport));
 
         // 1. MAIN FEATURE Hero Card: IIS Security Patches right at the front of Home
         _dashboardPatchCard.Dock = DockStyle.Top;

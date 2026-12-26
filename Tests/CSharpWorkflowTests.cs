@@ -132,6 +132,7 @@ public sealed class CSharpWorkflowTests : IDisposable
 
         using var archive = ZipFile.OpenRead(zipPath);
         var entryNames = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("compliance-report.pdf", entryNames);
         Assert.Contains("compliance-report.html", entryNames);
         Assert.Contains("compliance-snapshot.json", entryNames);
         Assert.Contains("bindings-report.csv", entryNames);
@@ -647,6 +648,217 @@ public sealed class CSharpWorkflowTests : IDisposable
         });
         Assert.NotNull(handler.Proxy);
         Assert.True(handler.UseDefaultCredentials);
+    }
+
+    [Fact]
+    public void PdfReportServiceBuildsValidMultiPagePdfWithFixInstructions()
+    {
+        List<BindingRecord> bindings =
+        [
+            new BindingRecord
+            {
+                SiteName = "PublicStore",
+                SiteId = 1,
+                BindingInformation = "*:443:shop.example.com",
+                Protocol = "https",
+                HostName = "shop.example.com",
+                SslFlags = 1,
+                CertificateThumbprint = "AA11BB22CC33DD44EE55FF667788990011223344",
+                CertificateSubject = "CN=shop.example.com",
+                CertificateExpiry = "2026-12-31",
+                CertificateStatus = "Expiring Soon",
+                LiveTls = "Mismatch: served expired fallback cert"
+            },
+            new BindingRecord
+            {
+                SiteName = "Intranet",
+                SiteId = 2,
+                BindingInformation = "*:443:intranet.corp.local",
+                Protocol = "https",
+                HostName = "intranet.corp.local",
+                SslFlags = 1,
+                CertificateThumbprint = "11223344556677889900AABBCCDDEEFF00112233",
+                CertificateSubject = "CN=intranet.corp.local",
+                CertificateExpiry = "2027-06-25",
+                CertificateStatus = "OK",
+                LiveTls = "Matched assigned cert"
+            }
+        ];
+
+        List<HealthFinding> findings =
+        [
+            new HealthFinding
+            {
+                Severity = "Critical",
+                Category = "Missing certificate assignment",
+                Target = "PublicStore (*:443:shop.example.com)",
+                Message = "HTTPS binding on PublicStore has no valid matching certificate bound in HTTP.sys.",
+                ActionKind = FindingActionKind.AssignCertificate,
+                SiteName = "PublicStore",
+                BindingInformation = "*:443:shop.example.com"
+            },
+            new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "Certificate expiring soon",
+                Target = "PublicStore",
+                Message = "Certificate expires in 6 days (renewal threshold 30 days).",
+                ActionKind = FindingActionKind.InspectBinding,
+                SiteName = "PublicStore",
+                BindingInformation = "*:443:shop.example.com"
+            },
+            new HealthFinding
+            {
+                Severity = "Critical",
+                Category = "Missing IIS security patch",
+                Target = "IIS on this server",
+                Message = "Critical IIS HTTP.sys security patch KB5034123 is missing.",
+                ActionKind = FindingActionKind.OpenIisPatchCheck
+            },
+            new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "Plain HTTP exposure",
+                Target = "PublicStore (*:80:shop.example.com)",
+                Message = "Site serves plain HTTP on port 80 without redirecting to HTTPS.",
+                ActionKind = FindingActionKind.OpenHttpCoverage,
+                SiteName = "PublicStore"
+            }
+        ];
+
+        var patchResult = new IisPatchCheckResult
+        {
+            WindowsText = "Windows Server 2022 (build 20348.2849)",
+            IisInstalled = true,
+            Headline = "1 critical IIS security patch missing (KB5034123).",
+            Advice = "Install KB5034123 from Windows Update.",
+            MissingCount = 1,
+            SourceText = "Test fixture feed",
+            Items =
+            [
+                new IisPatchVulnerability
+                {
+                    Cve = "CVE-2026-145705",
+                    CvssDisplay = "9.8 Critical",
+                    CvssScore = "9.8",
+                    Severity = "Critical",
+                    Title = "HTTP.sys Request Smuggling / RCE Fix",
+                    StatusText = "Missing KB5034123",
+                    FixText = "Install KB5034123 and reboot",
+                    State = IisPatchState.MissingPatch,
+                    Detail = "http.sys version below patched baseline"
+                },
+                new IisPatchVulnerability
+                {
+                    Cve = "CVE-2026-105519",
+                    CvssDisplay = "7.5 High",
+                    CvssScore = "7.5",
+                    Severity = "Important",
+                    Title = "IIS AppHost Security Hardening",
+                    StatusText = "Patched",
+                    FixText = "None",
+                    State = IisPatchState.Patched,
+                    Detail = "Installed in Win32_QuickFixEngineering"
+                }
+            ]
+        };
+
+        List<CisBenchmarkItem> cisItems =
+        [
+            new CisBenchmarkItem
+            {
+                Id = "2.1",
+                Level = "L1",
+                Control = "Require SSL for sensitive forms",
+                Current = "Disabled",
+                Target = "Enabled",
+                Status = CisIisBenchmarkService.NotCompliant,
+                Kind = CisBenchmarkKind.IisConfiguration,
+                Guidance = "Enable requireSSL on forms authentication."
+            }
+        ];
+
+        List<PlainHttpEndpointRow> coverage =
+        [
+            new PlainHttpEndpointRow
+            {
+                SiteName = "PublicStore",
+                Endpoint = "http://shop.example.com/",
+                HostName = "shop.example.com",
+                Port = 80,
+                SiteHasHttps = true,
+                BindingInformation = "*:80:shop.example.com",
+                LiveCheck = "Serves plain HTTP"
+            }
+        ];
+
+        var snapshot = new ReportExportService.SnapshotInput(
+            DateTime.Now,
+            "WEB-PDF-TEST",
+            bindings,
+            [
+                new SslMappingRow
+                {
+                    EndpointType = "SNI",
+                    Endpoint = "shop.example.com:443",
+                    IisBinding = "*:443:shop.example.com",
+                    SslMode = "SNI",
+                    StoreName = "My",
+                    ServedCertificate = "CN=shop.example.com (AA11BB22)",
+                    Status = "Matched"
+                }
+            ],
+            [
+                new CertificateHygieneRow
+                {
+                    Subject = "CN=shop.example.com",
+                    Thumbprint = "AA11BB22",
+                    NotAfter = "2026-12-31",
+                    Usage = "In use (Expiring Soon)",
+                    UsedBy = "PublicStore"
+                }
+            ],
+            new CcsState { Availability = CcsAvailability.Disabled, Detail = "Disabled" },
+            Array.Empty<CcsBindingResolution>(),
+            Array.Empty<CcsCertificateFile>(),
+            [
+                new RenewalRow
+                {
+                    SiteName = "PublicStore",
+                    BindingInformation = "*:443:shop.example.com",
+                    HostName = "shop.example.com",
+                    DaysLeft = "6",
+                    Due = "Yes",
+                    Verdict = "Expiring Soon"
+                }
+            ],
+            findings.Select(f => $"[{f.Severity}] {f.Message}").ToList());
+
+        var input = new PdfReportService.PdfReportInput(
+            snapshot,
+            findings,
+            patchResult,
+            cisItems,
+            coverage,
+            new ScheduledAuditStatus(false, false, "Not configured", "Never", "", ""),
+            Array.Empty<AcmeManagedEntry>(),
+            Array.Empty<JournalEntry>());
+
+        var bytes = PdfReportService.BuildPdfBytes(input);
+        var ascii = System.Text.Encoding.ASCII.GetString(bytes);
+
+        Assert.StartsWith("%PDF-1.4", ascii, StringComparison.Ordinal);
+        Assert.Contains("%%EOF", ascii, StringComparison.Ordinal);
+        Assert.Contains("/FlateDecode", ascii, StringComparison.Ordinal);
+        Assert.Contains("/Type /Pages", ascii, StringComparison.Ordinal);
+        Assert.Contains("/Count ", ascii, StringComparison.Ordinal);
+        Assert.True(bytes.Length > 2000, $"Expected rich multi-page PDF payload, got {bytes.Length} bytes");
+
+        Directory.CreateDirectory(_root);
+        var pdfPath = Path.Combine(_root, "audit-report.pdf");
+        PdfReportService.Export(pdfPath, input);
+        Assert.True(File.Exists(pdfPath));
+        Assert.Equal(bytes.Length, new FileInfo(pdfPath).Length);
     }
 
     private sealed class CancellingFakeUpdateSession : IWindowsUpdateSession

@@ -292,6 +292,12 @@ public static class CliAuditRunner
                 if (!bundle.Ok)
                     Console.Error.WriteLine($"WARNING: Diagnostics bundle export failed: {bundle.Error}");
             }
+            else if (ext == ".pdf")
+            {
+                PdfReportService.Export(
+                    exportPath,
+                    PdfReportService.BuildFullInput(snap, detailedFindings, patchResult, null, null));
+            }
             else if (ext == ".json")
             {
                 ReportExportService.ExportJson(exportPath, snap);
@@ -450,7 +456,7 @@ public static class CliAuditRunner
               --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
               --farm <servers>  Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
               --webhook <url>   POST the audit summary as JSON to this URL.
-              --export <path>   Write .json, .csv, .html, or full diagnostics .zip bundle.
+              --export <path>   Write .pdf, .json, .csv, .html, or full diagnostics .zip bundle.
               --window <days>   Override renewal warning window (1-365 days).
               --fail-on-warn    Return exit code 2 on Warnings or due renewals too.
               --json            Write structured JSON audit summary to stdout.

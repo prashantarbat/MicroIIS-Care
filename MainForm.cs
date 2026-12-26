@@ -327,6 +327,7 @@ public sealed partial class MainForm : Form
         fileMenu.DropDownItems.Add(MakeMenuItem("&Refresh IIS", Keys.F5, (_, _) => RefreshData()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add(MakeMenuItem("&Import PFX…", Keys.Control | Keys.I, (_, _) => ImportPfx()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("Export &PDF Audit Report…", Keys.None, (_, _) => ExportPdfReport()));
         fileMenu.DropDownItems.Add(MakeMenuItem("&Export Compliance Report…", Keys.Control | Keys.E, (_, _) => ExportReport()));
         fileMenu.DropDownItems.Add(MakeMenuItem("Export &Diagnostics Bundle (.zip)…", Keys.Control | Keys.Shift | Keys.E, (_, _) => ExportDiagnosticsBundle()));
         fileMenu.DropDownItems.Add(MakeMenuItem("View Change Journal…", Keys.None, (_, _) => ShowChangeJournal()));
@@ -1511,13 +1512,25 @@ public sealed partial class MainForm : Form
         Notify($"Exported {count} journal entr{(count == 1 ? "y" : "ies")} to:\n{dlg.FileName}", "Journal exported");
     }
 
-    private void ExportReport()
+    private void ExportPdfReport() =>
+        SaveAndExportReport(
+            "Export PDF audit & fix report",
+            "PDF Compliance & Fix Report (*.pdf)|*.pdf",
+            $"MICRO-ISS-Audit-Report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.pdf");
+
+    private void ExportReport() =>
+        SaveAndExportReport(
+            "Export diagnostic & compliance report",
+            "PDF Compliance & Fix Report (*.pdf)|*.pdf|HTML Report (*.html)|*.html|CSV Bindings Report (*.csv)|*.csv|JSON Snapshot (*.json)|*.json",
+            $"IIS-SSL-Report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}");
+
+    private void SaveAndExportReport(string title, string filter, string defaultFileName)
     {
         using var dlg = new SaveFileDialog
         {
-            Title = "Export diagnostic & compliance report",
-            Filter = "HTML Report (*.html)|*.html|CSV Bindings Report (*.csv)|*.csv|JSON Snapshot (*.json)|*.json",
-            FileName = $"IIS-SSL-Report-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}"
+            Title = title,
+            Filter = filter,
+            FileName = defaultFileName
         };
 
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -1527,6 +1540,36 @@ public sealed partial class MainForm : Form
         try
         {
             var ext = Path.GetExtension(dlg.FileName).ToLowerInvariant();
+            if (ext == ".pdf")
+            {
+                var pdfInput = PdfReportService.BuildFullInput(
+                    snapshot,
+                    _detailedFindings,
+                    patchResult: null,
+                    cisItems: null,
+                    _coverageRows);
+                PdfReportService.Export(dlg.FileName, pdfInput);
+
+                var open = MessageBox.Show(
+                    this,
+                    $"Exported PDF compliance & fix report to:\n{dlg.FileName}\n\nOpen the PDF report now?",
+                    "PDF report saved",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+                if (open == DialogResult.Yes)
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo(dlg.FileName) { UseShellExecute = true });
+                    }
+                    catch (Exception openEx)
+                    {
+                        Notify($"Saved PDF to:\n{dlg.FileName}\n\nCould not launch default PDF viewer: {openEx.Message}", "PDF saved");
+                    }
+                }
+                return;
+            }
+
             if (ext == ".json")
                 ReportExportService.ExportJson(dlg.FileName, snapshot);
             else if (ext == ".csv")
@@ -1828,7 +1871,8 @@ public sealed partial class MainForm : Form
             new("Automatic Daily Audits & ACME Auto-Renewal…", "Automation", "task scheduler cron renew-acme webhook", OpenScheduledAuditDialog),
             new("Saved Baseline & Drift…", "Diagnostics", "baseline drift snapshot compare", OpenBaselineDrift),
             new("View Change Journal…", "Audit", "journal log history audit sha256", ShowChangeJournal),
-            new("Export Compliance Report / Diagnostics Bundle…", "Export", "csv html json zip report bundle", ExportReport),
+            new("Save Beautiful PDF Audit & Fix Report…", "Export", "pdf executive summary problems fix guide report", ExportPdfReport),
+            new("Export Compliance Report / Diagnostics Bundle…", "Export", "pdf csv html json zip report bundle", ExportReport),
             new("Run System Readiness Check…", "Help", "readiness admin iis permissions", RunReadinessCheck),
             new("Toggle Demo / Practice Mode", "View", "demo sample practice mode", ToggleDemoMode),
             new("Switch Simple View / IT Pro View", "View", "easy simple pro mode tabs", ToggleViewMode),

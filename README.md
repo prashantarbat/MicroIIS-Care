@@ -139,7 +139,7 @@ MICRO-ISS-Manager.exe --audit --tls --tls-audit --export C:\Reports\iis-ssl.json
 - `--renew-acme`: Renews managed Let's Encrypt certificates within the renewal window (`acme-managed.json`), assigns matching non-CCS IIS bindings, and logs results to the Change Journal.
 - `--tls`: Probes live SNI/TLS certificates on all bindings.
 - `--tls-audit`: Checks TLS 1.0–1.3 protocols and weak ciphers per binding.
-- `--export <path>`: Saves a `.json`, `.csv`, `.html` report, or full diagnostics `.zip` bundle (including `iis-security-patches.csv`, `cis-iis10-checklist.csv`, readiness summary, and change journal).
+- `--export <path>`: Saves a `.pdf`, `.json`, `.csv`, `.html` report, or full diagnostics `.zip` bundle (including `compliance-report.pdf`, `iis-security-patches.csv`, `cis-iis10-checklist.csv`, readiness summary, and change journal).
 - `--window <days>`: Overrides the Settings renewal warning window.
 - `--webhook <url>`: POSTs the audit summary (including missing IIS CVE counts) as JSON to that URL, for a chat hook or your own endpoint. The exit code does not change when the post fails; the failure is printed.
 - `--fail-on-warn`: Returns exit code `2` on Warnings or due renewals as well (`0` = Healthy, `2` = Findings/Drift/Unpatched CVEs, `3` = Discovery/runtime error).

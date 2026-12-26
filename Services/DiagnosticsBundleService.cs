@@ -55,6 +55,11 @@ public static class DiagnosticsBundleService
             ReportExportService.ExportIisPatchesCsv(Path.Combine(stageDir, "iis-security-patches.csv"), patchResult);
             included.Add("iis-security-patches.csv");
 
+            PdfReportService.Export(
+                Path.Combine(stageDir, "compliance-report.pdf"),
+                PdfReportService.BuildFullInput(snapshot, Array.Empty<HealthFinding>(), patchResult, checklist, null));
+            included.Add("compliance-report.pdf");
+
             var readiness = new ReadinessCheckService().Run(settings);
             var readinessText = new StringBuilder();
             readinessText.AppendLine($"System Readiness Summary: {readiness.Summary}");

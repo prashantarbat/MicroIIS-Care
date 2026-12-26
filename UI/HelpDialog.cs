@@ -595,7 +595,7 @@ public sealed class HelpDialog : Form
                     "  --renew-acme    Auto-renews managed Let's Encrypt certificates within the renewal window\n" +
                     "  --tls           Also probes live TLS (SNI) on every discovered binding\n" +
                     "  --tls-audit     Audits TLS 1.0/1.1/1.2/1.3 & weak cipher compliance per binding\n" +
-                    "  --export <path> Saves a full .json, .csv, .html, or complete diagnostics .zip bundle\n" +
+                    "  --export <path> Saves a full .pdf, .json, .csv, .html, or complete diagnostics .zip bundle\n" +
                     "  --window <days> Overrides the Settings renewal warning window\n" +
                     "  --fail-on-warn  Causes Warnings or due renewals to return exit code 2\n\n" +
                     "Automation Exit Codes:\n" +
