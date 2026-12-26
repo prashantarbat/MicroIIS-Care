@@ -17,7 +17,7 @@ public sealed partial class MainForm : Form
     private readonly CcsAdminService _ccsAdmin = new();
     private RenewalRunService _renewalRuns = new();
     private readonly RenewalHandoffService _renewalHandoff = new();
-    private readonly AppSettingsService _settingsService = new();
+    private readonly AppSettingsService _settingsService;
     private readonly ReadinessCheckService _readinessCheck = new();
     private readonly CisIisBenchmarkService _cisBenchmarks = new();
     private readonly IisPatchService _iisPatch = new();
@@ -112,10 +112,11 @@ public sealed partial class MainForm : Form
     private RegisteredWaitHandle? _wakeupRegistration;
     private readonly System.Windows.Forms.Timer _trayTimer = new() { Interval = 3_600_000 };
 
-    public MainForm() : this(null, null) { }
+    public MainForm() : this(null, null, null) { }
 
-    internal MainForm(UiResumeState? resumeState, EventWaitHandle? wakeupEvent = null)
+    internal MainForm(UiResumeState? resumeState, EventWaitHandle? wakeupEvent = null, AppSettingsService? settingsService = null)
     {
+        _settingsService = settingsService ?? new AppSettingsService();
         _resumeState = resumeState;
         var settingsLoad = _settingsService.Load();
         _settings = settingsLoad.Settings;

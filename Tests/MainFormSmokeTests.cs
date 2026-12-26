@@ -21,12 +21,16 @@ public sealed class MainFormSmokeTests
         var tabControlCounts = new List<int>();
         var findingRows = -1;
 
+        var tempSettingsDir = Path.Combine(Path.GetTempPath(), $"microiis-smoke-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempSettingsDir);
+
         var thread = new Thread(() =>
         {
             try
             {
                 Application.EnableVisualStyles();
-                using var form = new MainForm();
+                var settingsSvc = new MicronIISSSLManager.Services.AppSettingsService(Path.Combine(tempSettingsDir, "settings.json"));
+                using var form = new MainForm(null, null, settingsSvc);
                 Assert.Equal("0.1.0", MicronIISSSLManager.Services.AppInfo.Version);
                 Assert.StartsWith("MicroIIS-Care — V0.1.0", form.Text, StringComparison.Ordinal);
                 var flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -229,12 +233,20 @@ public sealed class MainFormSmokeTests
             }
         });
 
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(90)), "The window did not build in 90 seconds.");
-        Assert.Null(failure);
-        Assert.Equal(9, tabText.Count);
-        Assert.All(tabControlCounts, count => Assert.True(count > 0, "A tab built with no controls."));
-        Assert.Equal(2, findingRows);
+        try
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(90)), "The window did not build in 90 seconds.");
+            Assert.Null(failure);
+            Assert.Equal(9, tabText.Count);
+            Assert.All(tabControlCounts, count => Assert.True(count > 0, "A tab built with no controls."));
+            Assert.Equal(2, findingRows);
+        }
+        finally
+        {
+            if (Directory.Exists(tempSettingsDir))
+                Directory.Delete(tempSettingsDir, recursive: true);
+        }
     }
 }
