@@ -559,7 +559,7 @@ public sealed partial class FarmInventoryService
         {
             var drive = char.ToUpperInvariant(path[0]);
             var remainder = path[2..].TrimStart('\\', '/');
-            return $@"\\{server}\{drive}$\{remainder}";
+            return $@"\\{ToUncHost(server)}\{drive}$\{remainder}";
         }
         return path;
     }
@@ -731,12 +731,23 @@ public sealed partial class FarmInventoryService
         string thumbprint,
         string backupFolder)
     {
-        var configPath = $@"\\{server}\ADMIN$\System32\inetsrv\config\applicationHost.config";
+        if (!IsValidHostTarget(server))
+            throw new InvalidOperationException($"Rejected invalid remote server name '{server}'.");
+
+        var uncHost = ToUncHost(server);
+        var configPath = $@"\\{uncHost}\ADMIN$\System32\inetsrv\config\applicationHost.config";
         Directory.CreateDirectory(backupFolder);
-        var backupPath = Path.Combine(backupFolder, $"farm-applicationHost-{server}-{DateTime.Now:yyyyMMddHHmmss}.config");
+        var safeFileServer = uncHost.Replace(':', '_');
+        var backupPath = Path.Combine(backupFolder, $"farm-applicationHost-{safeFileServer}-{DateTime.Now:yyyyMMddHHmmss}.config");
         File.Copy(configPath, backupPath, overwrite: true);
 
-        var doc = XDocument.Load(configPath, LoadOptions.PreserveWhitespace);
+        XDocument doc;
+        var xmlSettings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+        using (var reader = XmlReader.Create(configPath, xmlSettings))
+        {
+            doc = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+        }
+
         var binding = doc.Descendants("site")
             .Where(s => string.Equals((string?)s.Attribute("name"), siteName, StringComparison.OrdinalIgnoreCase))
             .SelectMany(s => s.Element("bindings")?.Elements("binding") ?? Enumerable.Empty<XElement>())
@@ -747,7 +758,18 @@ public sealed partial class FarmInventoryService
 
         binding.SetAttributeValue("certificateHash", IisService.Normalize(thumbprint));
         binding.SetAttributeValue("certificateStoreName", "My");
-        doc.Save(configPath);
+
+        var tempConfigPath = configPath + $".tmp-{Guid.NewGuid():N}";
+        try
+        {
+            doc.Save(tempConfigPath, SaveOptions.DisableFormatting);
+            File.Move(tempConfigPath, configPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempConfigPath))
+                File.Delete(tempConfigPath);
+        }
     }
 
     public static string SummarizeRemoteTlsParity(IReadOnlyList<string> servers)

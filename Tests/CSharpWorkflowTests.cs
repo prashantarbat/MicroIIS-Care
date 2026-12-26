@@ -1120,6 +1120,31 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.True(pdfBytes.Length > 1500);
     }
 
+    [Fact]
+    public void SecurityHardeningBlocksXxeCsvInjectionAndHandlesIpv6UncPaths()
+    {
+        Directory.CreateDirectory(_root);
+        var siteDir = Path.Combine(_root, "xxe-site");
+        Directory.CreateDirectory(siteDir);
+        File.WriteAllText(
+            Path.Combine(siteDir, "web.config"),
+            "<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe \"secret\">]><configuration><system.webServer /></configuration>");
+
+        var xxeCheck = new HttpsPolicyService().Inspect("Shop", siteDir, new HttpsPolicyOptions(AddHsts: true, AddRedirect: false));
+        Assert.False(xxeCheck.Ok);
+        Assert.Contains("DTD", xxeCheck.Error, StringComparison.OrdinalIgnoreCase);
+
+        var csv = ReportExportService.BuildTableCsv(
+            ["Host", "Formula", "NegativeNumber"],
+            [["=cmd|'/C calc'!A0", "@SUM(1+1)", "-19"]]);
+        Assert.Contains("'=cmd", csv, StringComparison.Ordinal);
+        Assert.Contains("'@SUM(1+1)", csv, StringComparison.Ordinal);
+        Assert.Contains(",-19", csv, StringComparison.Ordinal);
+
+        var ipv6Unc = FarmInventoryService.ResolveServerCcsUncPath("2001:db8::1", @"C:\CentralCerts");
+        Assert.Equal(@"\\2001-db8--1.ipv6-literal.net\C$\CentralCerts", ipv6Unc);
+    }
+
     private sealed class FakeKeyFileAclAccessor : IKeyFileAclAccessor
     {
         public List<string> Identities { get; } = [];

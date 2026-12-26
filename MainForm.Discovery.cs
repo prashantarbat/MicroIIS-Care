@@ -8,6 +8,7 @@ public sealed partial class MainForm
 {
     private readonly ToolTip _toolTip = new();
     private IReadOnlyList<HttpSysSslMapping> _rawMappings = Array.Empty<HttpSysSslMapping>();
+    private int _latestPatchMissingCount;
     private IReadOnlyList<PlainHttpBinding> _plainHttpRows = Array.Empty<PlainHttpBinding>();
     private IReadOnlyList<string> _dataWarnings = Array.Empty<string>();
 
@@ -598,6 +599,7 @@ public sealed partial class MainForm
         try
         {
             var patch = _iisPatch.Check();
+            _latestPatchMissingCount = patch.MissingCount;
             if (patch.NeedsPatch)
             {
                 var missing = patch.Items

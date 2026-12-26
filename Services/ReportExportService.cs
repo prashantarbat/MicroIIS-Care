@@ -255,9 +255,19 @@ public static class ReportExportService
 
     internal static string Csv(string value)
     {
-        if (value.Contains('"') || value.Contains(',') || value.Contains('\n') || value.Contains('\r'))
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-        return value;
+        if (string.IsNullOrEmpty(value))
+            return "";
+
+        // Neutralize spreadsheet formula injection (=, +, @, leading tab, or non-numeric leading -).
+        var safe = value;
+        var first = safe[0];
+        var isNegativeNumber = first == '-' && double.TryParse(safe, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _);
+        if (first is '=' or '+' or '@' or '\t' || (first == '-' && !isNegativeNumber))
+            safe = "'" + safe;
+
+        if (safe.Contains('"') || safe.Contains(',') || safe.Contains('\n') || safe.Contains('\r'))
+            return "\"" + safe.Replace("\"", "\"\"") + "\"";
+        return safe;
     }
 
     private static string Enc(string value) => WebUtility.HtmlEncode(value);

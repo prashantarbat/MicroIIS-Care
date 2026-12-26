@@ -644,6 +644,7 @@ public static class PdfReportService
 
         public void DrawKpiRow(IReadOnlyList<(string Label, string Value, PdfColor Accent)> items)
         {
+            if (items.Count == 0) return;
             EnsureSpace(52);
             const double gap = 6.0;
             var cardWidth = (ContentWidth - gap * (items.Count - 1)) / items.Count;
@@ -715,9 +716,9 @@ public static class PdfReportService
             var tag = isCrit ? "URGENT" : isWarn ? "SOON" : "INFO";
 
             var innerWidth = ContentWidth - 20;
-            var probLines = WrapText($"What is wrong: {problem}", 8.8, innerWidth);
-            var whyLines = WrapText($"Why it matters: {why}", 8.5, innerWidth);
-            var fixLines = WrapText($"How to fix: {fix}", 8.8, innerWidth);
+            var probLines = WrapText($"What is wrong: {ClampText(problem, 900)}", 8.8, innerWidth);
+            var whyLines = WrapText($"Why it matters: {ClampText(why, 450)}", 8.5, innerWidth);
+            var fixLines = WrapText($"How to fix: {ClampText(fix, 700)}", 8.8, innerWidth);
 
             var cardHeight = 24 + (probLines.Count * 11.5) + (whyLines.Count * 11.0) + (fixLines.Count * 11.5) + 10;
             EnsureSpace(cardHeight + 6);
@@ -972,6 +973,11 @@ public static class PdfReportService
 
             return result.Count == 0 ? [""] : result;
         }
+
+        private static string ClampText(string text, int maxLen) =>
+            string.IsNullOrEmpty(text) || text.Length <= maxLen
+                ? text
+                : text[..(maxLen - 3)].TrimEnd() + "...";
 
         private static string TruncateToWidth(string text, double fontSize, double maxWidth)
         {

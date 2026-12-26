@@ -1469,8 +1469,15 @@ public sealed partial class MainForm
             using var pwdDlg = new SecurePasswordDialog(
                 "Protect Bundled PFX Certificates",
                 "Enter a password used to encrypt any bundled .pfx files inside the snapshot:");
-            if (pwdDlg.ShowDialog(this) == DialogResult.OK)
-                pfxPwd = PfxFile.Reveal(pwdDlg.Password);
+            if (pwdDlg.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            pfxPwd = PfxFile.Reveal(pwdDlg.Password);
+            if (string.IsNullOrEmpty(pfxPwd))
+            {
+                Notify("No password was entered, so certificate .pfx files will be excluded from this snapshot (only metadata, web.config, and site files will be packaged).", "PFX password blank");
+                pfxPwd = null;
+            }
         }
 
         _status.Text = $"Packaging portable snapshot for '{spec.SiteName}'…";

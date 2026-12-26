@@ -163,7 +163,13 @@ public sealed class CertificateDetailsDialog : Form
             var (ok, msg) = PrivateKeyAclService.GrantIisReadAccessByThumbprint(details.Thumbprint);
             MessageBox.Show(this, msg, ok ? "Private key permission updated" : "Permission update failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             if (ok)
+            {
                 repairKeyAclBtn.Enabled = false;
+                repairKeyAclBtn.Text = "IIS Key Access Granted";
+                summaryHeading.Text = "IIS key permission updated — read access granted";
+                summaryHeading.ForeColor = Color.FromArgb(22, 101, 52);
+                summaryPanel.BackColor = Color.FromArgb(236, 253, 245);
+            }
         };
 
         var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn, repairCaBtn, repairKeyAclBtn);

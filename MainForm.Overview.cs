@@ -1140,7 +1140,7 @@ public sealed partial class MainForm
         var active = _detailedFindings.Where(f => !f.SuppressionActive).ToList();
         var critical = active.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
         var warnings = active.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
-        var missingPatches = _iisPatch.Check().MissingCount;
+        var missingPatches = _latestPatchMissingCount;
         var dueRenewals = _renewalRows.Count(r => r.Due == "Yes");
         var httpSysIssues = _mappingRows.Count(SslMappingReconciler.IsIssue);
         return PdfReportService.ComputeHealthScore(critical, warnings, missingPatches, dueRenewals, httpSysIssues);

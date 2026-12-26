@@ -383,8 +383,15 @@ public sealed class IisService
                 };
                 using var proc = System.Diagnostics.Process.Start(psi)
                     ?? throw new InvalidOperationException($"Failed to start net.exe {action}.");
-                var stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(30000);
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+                var stderrTask = proc.StandardError.ReadToEndAsync();
+                if (!proc.WaitForExit(30000))
+                {
+                    try { proc.Kill(true); } catch { /* best effort */ }
+                    return (false, $"net.exe {action} timed out after 30 seconds.");
+                }
+                _ = stdoutTask.GetAwaiter().GetResult();
+                var stderr = stderrTask.GetAwaiter().GetResult();
                 // net stop w3svc returns 2 if service is already stopped; allow start to proceed.
                 if (proc.ExitCode != 0 && !(action.StartsWith("stop", StringComparison.Ordinal) && proc.ExitCode == 2))
                     return (false, $"net.exe {action} exited with code {proc.ExitCode}: {stderr.Trim()}");

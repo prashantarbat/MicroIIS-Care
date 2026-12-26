@@ -324,16 +324,23 @@ public static class CliAuditRunner
 
             if (!string.IsNullOrWhiteSpace(exportDir))
             {
-                var archived = ArchiveDailyPdfReport(
-                    exportDir,
-                    exportKeepDays,
-                    snap,
-                    detailedFindings,
-                    patchResult,
-                    baselineCurrent,
-                    farmRows);
-                if (!jsonStdout)
-                    Console.WriteLine($"Archived daily PDF report: {archived}");
+                try
+                {
+                    var archived = ArchiveDailyPdfReport(
+                        exportDir,
+                        exportKeepDays,
+                        snap,
+                        detailedFindings,
+                        patchResult,
+                        baselineCurrent,
+                        farmRows);
+                    if (!jsonStdout)
+                        Console.WriteLine($"Archived daily PDF report: {archived}");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"WARNING: Daily PDF archive failed: {ex.Message}");
+                }
             }
         }
 

@@ -19,7 +19,7 @@ public sealed record DnsChallengeOperationResult(bool Ok, string Message, string
 /// <c>.well-known\acme-challenge\web.config</c> isolation helper so Let's Encrypt renewals work
 /// cleanly behind URL Rewrite / ASP.NET and unattended wildcard renewals can run via CLI.
 /// </summary>
-public sealed class AcmeDnsProviderService
+public sealed class AcmeDnsProviderService : IDisposable
 {
     private const string ChallengeWebConfigContent = """
         <?xml version="1.0" encoding="utf-8"?>
@@ -137,9 +137,14 @@ public sealed class AcmeDnsProviderService
         }
         finally
         {
-            if (_ownsHttp && _http is IDisposable disp)
-                disp.Dispose();
+            // Disposal is handled via IDisposable / Dispose().
         }
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp && _http is IDisposable disp)
+            disp.Dispose();
     }
 
     private async Task<DnsChallengeOperationResult> CreateCloudflareTxtAsync(

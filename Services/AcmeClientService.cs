@@ -147,6 +147,7 @@ public sealed partial class AcmeClientService
 
         var createdChallengeFiles = new List<string>();
         var createdDirectories = new List<string>();
+        var pendingDnsCleanups = new List<(AcmeDnsProviderKind Kind, string Target, string ApiToken, string RecordName, string TxtValue, string RecordHandle)>();
 
         try
         {
@@ -273,7 +274,7 @@ public sealed partial class AcmeClientService
                     if (request.DnsProviderKind != AcmeDnsProviderKind.Manual &&
                         !string.IsNullOrWhiteSpace(request.DnsConfigTarget))
                     {
-                        var dnsSvc = new AcmeDnsProviderService();
+                        using var dnsSvc = new AcmeDnsProviderService();
                         var dnsCreate = await dnsSvc.PresentTxtAsync(
                             request.DnsProviderKind,
                             request.DnsConfigTarget,
@@ -285,11 +286,10 @@ public sealed partial class AcmeClientService
                             return Fail($"Automated DNS-01 update failed: {dnsCreate.Message}", logs);
 
                         Log(dnsCreate.Message);
+                        pendingDnsCleanups.Add((request.DnsProviderKind, request.DnsConfigTarget, request.DnsApiToken, recordName, txtValue, dnsCreate.RecordHandle));
                         var waitSec = Math.Clamp(request.DnsPropagationWaitSeconds, 1, 60);
                         Log($"Waiting {waitSec}s for DNS TXT propagation...");
                         await Task.Delay(TimeSpan.FromSeconds(waitSec), cancellationToken);
-
-                        createdChallengeFiles.Add($"__DNS_CLEANUP__:{(int)request.DnsProviderKind}|{request.DnsConfigTarget}|{request.DnsApiToken}|{recordName}|{txtValue}|{dnsCreate.RecordHandle}");
                     }
                     else
                     {
@@ -405,22 +405,28 @@ public sealed partial class AcmeClientService
         }
         finally
         {
-            foreach (var file in createdChallengeFiles)
+            foreach (var pendingDns in pendingDnsCleanups)
             {
-                if (file.StartsWith("__DNS_CLEANUP__:", StringComparison.Ordinal))
+                try
                 {
-                    var parts = file["__DNS_CLEANUP__:".Length..].Split('|');
-                    if (parts.Length >= 6 && int.TryParse(parts[0], out var kindVal))
-                    {
-                        new AcmeDnsProviderService()
-                            .CleanupTxtAsync((AcmeDnsProviderKind)kindVal, parts[1], parts[2], parts[3], parts[4], parts[5], CancellationToken.None)
-                            .GetAwaiter()
-                            .GetResult();
-                    }
-                    continue;
+                    using var dnsSvc = new AcmeDnsProviderService();
+                    await dnsSvc.CleanupTxtAsync(
+                        pendingDns.Kind,
+                        pendingDns.Target,
+                        pendingDns.ApiToken,
+                        pendingDns.RecordName,
+                        pendingDns.TxtValue,
+                        pendingDns.RecordHandle,
+                        CancellationToken.None).ConfigureAwait(false);
                 }
-                CleanupHttp01ChallengeFile(file);
+                catch
+                {
+                    // Cleanup must never mask issuance outcomes.
+                }
             }
+
+            foreach (var file in createdChallengeFiles)
+                CleanupHttp01ChallengeFile(file);
 
             foreach (var dir in createdDirectories)
             {

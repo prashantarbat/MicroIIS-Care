@@ -123,8 +123,18 @@ public static class SiteSnapshotService
                     var hashes = new StringBuilder();
                     hashes.AppendLine("RelativePath,SizeBytes,Sha256");
 
-                    foreach (var file in Directory.EnumerateFiles(physRoot, "*", SearchOption.AllDirectories))
+                    var enumOptions = new EnumerationOptions
                     {
+                        RecurseSubdirectories = true,
+                        IgnoreInaccessible = true,
+                        AttributesToSkip = FileAttributes.ReparsePoint
+                    };
+
+                    foreach (var file in Directory.EnumerateFiles(physRoot, "*", enumOptions))
+                    {
+                        if (string.Equals(Path.GetFullPath(file), fullZipPath, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
                         var rel = Path.GetRelativePath(physRoot, file).Replace('\\', '/');
                         try
                         {

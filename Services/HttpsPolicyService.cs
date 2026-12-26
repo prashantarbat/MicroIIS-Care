@@ -68,7 +68,7 @@ public sealed partial class HttpsPolicyService
         XDocument document;
         try
         {
-            document = original.Length == 0 ? NewDocument() : XDocument.Parse(original);
+            document = original.Length == 0 ? NewDocument() : ParseXmlSafely(original);
         }
         catch (XmlException ex)
         {
@@ -344,7 +344,7 @@ public sealed partial class HttpsPolicyService
         XDocument document;
         try
         {
-            document = XDocument.Parse(ReadText(path));
+            document = ParseXmlSafely(ReadText(path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
         {
@@ -388,6 +388,17 @@ public sealed partial class HttpsPolicyService
             _ = ex;
             // The apply error already says the change failed; this is best effort.
         }
+    }
+
+    private static XDocument ParseXmlSafely(string xmlContent, LoadOptions options = LoadOptions.None)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null
+        };
+        using var reader = XmlReader.Create(new StringReader(xmlContent), settings);
+        return XDocument.Load(reader, options);
     }
 
     private static HttpsPolicyPreview Fail(string siteName, string path, string error) =>
