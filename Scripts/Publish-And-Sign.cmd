@@ -78,6 +78,11 @@ set "TS_ARGS="
 if not "%TIMESTAMP%"=="" set "TS_ARGS=/tr "%TIMESTAMP%" /td SHA256"
 
 if not "%PFX_PATH%"=="" (
+    if not exist "%PFX_PATH%" (
+        echo ERROR: PFX file not found: "%PFX_PATH%".
+        echo Provide the real full path to your .pfx Code Signing certificate file.
+        exit /b 1
+    )
     if "%PFX_PASS%"=="" (
         "%SIGNTOOL%" sign /fd SHA256 /f "%PFX_PATH%" %TS_ARGS% "%EXE_PATH%"
     ) else (
