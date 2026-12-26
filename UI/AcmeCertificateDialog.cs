@@ -599,6 +599,45 @@ public sealed class AcmeCertificateDialog : Form
             return;
         }
 
+        if (_productionRadio.Checked && string.IsNullOrWhiteSpace(_customDirBox.Text))
+        {
+            var existing = AcmeClientService.FindExistingValidMachineCert(domains);
+            if (existing.Found && MessageBox.Show(
+                    this,
+                    $"A valid certificate already exists in Windows LocalMachine\\My for these domain(s):\r\n\r\n" +
+                    $"Thumbprint: {existing.Thumbprint}\r\nExpires: {existing.NotAfter:yyyy-MM-dd}\r\n\r\n" +
+                    "Requesting a second certificate unnecessarily counts toward Let's Encrypt duplicate rate limits. Continue anyway?",
+                    "Valid certificate already installed",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            if (!useDns01)
+            {
+                _issueBtn.Enabled = false;
+                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Running automatic port-80 pre-flight check before Production order...{Environment.NewLine}");
+                var (portOk, portDetail) = await AcmeClientService.TestPort80ChallengeAsync(root, domains[0]);
+                if (IsDisposed) return;
+                _issueBtn.Enabled = true;
+                _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Pre-flight: {portDetail}{Environment.NewLine}");
+                if (!portOk && MessageBox.Show(
+                        this,
+                        $"Automatic port-80 check reported a problem:\r\n\r\n{portDetail}\r\n\r\n" +
+                        "Sending a Production order now is likely to fail and count toward Let's Encrypt hourly rate limits. " +
+                        "Fix port 80 or test with Staging first.\r\n\r\nContinue anyway?",
+                        "Port 80 pre-flight warning",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    return;
+                }
+            }
+        }
+
         _busy = true;
         _cts = new CancellationTokenSource();
         _issueBtn.Enabled = false;

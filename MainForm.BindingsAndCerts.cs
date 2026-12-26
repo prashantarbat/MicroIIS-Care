@@ -20,6 +20,8 @@ public sealed partial class MainForm
     private readonly Label _mappingState = new();
     private readonly Button _certDetails = new();
     private readonly ToolStripMenuItem _removeUnusedCert = new();
+    private readonly ToolStripMenuItem _cleanAllExpiredCerts = new();
+    private readonly ToolStripMenuItem _checkAllRevocation = new();
     private readonly ToolStripMenuItem _openCsrCerts = new();
     private readonly ToolStripMenuItem _createSelfSignedCert = new();
     private readonly ToolStripMenuItem _convertSslMode = new();
@@ -108,11 +110,12 @@ public sealed partial class MainForm
         _restartSite.Text = "Restart this website…"; _restartSite.Click += (_, _) => RestartSelectedSite();
         _convertSslMode.Text = "Change the secure mode (advanced)…"; _convertSslMode.Click += (_, _) => ConvertSelectedSslMode();
         _auditProtocols.Text = "Check for old TLS versions…"; _auditProtocols.Click += (_, _) => AuditSelectedBindingTls();
+        _checkAllRevocation.Text = "Check all chains online (CRL/OCSP)…"; _checkAllRevocation.Click += (_, _) => CheckAllRevocationOnline();
         _hardenTls.Text = "Harden TLS for the whole server…"; _hardenTls.Click += (_, _) => OpenTlsHardening();
         _removeBinding.Text = "Remove this address…"; _removeBinding.Click += (_, _) => RemoveSelectedBinding();
         var bindExportBtn = new Button { Text = "Export CSV…" }; bindExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_bindings, this, $"Websites-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
         var bindMoreBtn = CreateMoreToolsButton(
-            _restartSite, _convertSslMode, _auditProtocols, _hardenTls, new ToolStripSeparator(), _removeBinding);
+            _restartSite, _convertSslMode, _auditProtocols, _checkAllRevocation, _hardenTls, new ToolStripSeparator(), _removeBinding);
 
         var bindBar = GridHelper.CreateActionFlowBar(
             DockStyle.Bottom, FlowDirection.RightToLeft,
@@ -195,11 +198,12 @@ public sealed partial class MainForm
             : c.IsExpired || c.Usage.StartsWith("Superseded", StringComparison.Ordinal) || c.Usage == "Unused" ? RowTone.Warn
             : RowTone.Good);
         _removeUnusedCert.Text = "Remove an unused certificate…"; _removeUnusedCert.Click += (_, _) => RemoveSelectedUnusedCert();
+        _cleanAllExpiredCerts.Text = "Clean up ALL expired unused certificates…"; _cleanAllExpiredCerts.Click += (_, _) => CleanAllExpiredUnusedCerts();
         _certDetails.Text = "Certificate details…"; _certDetails.Click += (_, _) => InspectSelectedMachineCert();
         _createSelfSignedCert.Text = "Make a test certificate (advanced)…"; _createSelfSignedCert.Click += (_, _) => OpenCreateSelfSignedDialog();
         _openCsrCerts.Text = "Ask a provider for a new certificate (advanced)…"; _openCsrCerts.Click += (_, _) => OpenCsrDialog();
         var certMoreBtn = CreateMoreToolsButton(
-            _openCsrCerts, _createSelfSignedCert, new ToolStripSeparator(), _removeUnusedCert);
+            _openCsrCerts, _createSelfSignedCert, new ToolStripSeparator(), _removeUnusedCert, _cleanAllExpiredCerts);
         var addCertFileBtn = new Button { Text = "Add certificate file…" };
         addCertFileBtn.Click += (_, _) => ImportPfx();
         var certExportBtn = new Button { Text = "Export CSV…" }; certExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_certificates, this, $"Certificates-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
@@ -1193,6 +1197,79 @@ public sealed partial class MainForm
             "Unused certificate removed",
             Array.Empty<string>(),
             journal: new JournalRequest("Certificate removal", row.Thumbprint));
+    }
+
+    private async void CleanAllExpiredUnusedCerts()
+    {
+        if (!IsAdministrator())
+        {
+            if (!RequireAdmin()) return;
+        }
+
+        var targets = _certRows.Where(r => r.CanRemove && r.IsExpired).ToList();
+        if (targets.Count == 0)
+        {
+            Notify("There are no expired unused certificates to remove.", "Certificate store clean");
+            return;
+        }
+
+        var preview = string.Join("\n", targets.Take(8).Select(t => $"• {t.Subject} (expired {t.NotAfter}, {t.Thumbprint[..Math.Min(10, t.Thumbprint.Length)]}…)"));
+        if (targets.Count > 8)
+            preview += $"\n… and {targets.Count - 8} more.";
+
+        if (!Confirm("Remove ALL expired unused certificates",
+                $"Found {targets.Count} expired certificate(s) not used by any IIS binding or HTTP.sys mapping:\n\n{preview}\n\n" +
+                $"Public .cer reference backups will be saved to {_backup.BackupFolder} first.\n\nContinue?"))
+            return;
+
+        await RunGuardedWriteAsync(
+            $"Cleaning up {targets.Count} expired unused certificate(s)…",
+            () =>
+            {
+                var (removed, failed, details) = CertificateHygieneService.RemoveAllExpiredUnusedCertificates(_certRows, _backup.BackupFolder);
+                var ok = removed > 0 && failed == 0;
+                var msg = $"Removed {removed} expired certificate(s), {failed} failed.\n\n{string.Join("\n", details.Take(12))}";
+                return new WriteReport(ok || removed > 0, failed > 0 && removed == 0 ? msg : "", msg, null);
+            },
+            "",
+            "Bulk cleanup failed",
+            "Expired unused certificates removed",
+            Array.Empty<string>(),
+            journal: new JournalRequest("Bulk certificate cleanup", $"{targets.Count} expired unused cert(s)"));
+    }
+
+    private async void CheckAllRevocationOnline()
+    {
+        if (_probing) return;
+        if (_bindingRows.All(b => (b.SslFlags & 2) != 0 || string.IsNullOrWhiteSpace(b.CertificateThumbprint)))
+        {
+            Notify("No non-CCS HTTPS bindings with LocalMachine certificates were found to check.", "Nothing to check");
+            return;
+        }
+
+        _probing = true;
+        UpdateActionButtons();
+        _status.Text = "Checking online revocation (CRL / OCSP) across binding certificates…";
+        try
+        {
+            var results = await CertificateDetailService.CheckOnlineRevocationBatchAsync(_bindingRows);
+            if (IsDisposed) return;
+
+            var revokedCount = results.Count(r => r.HasRevoked);
+            var issueCount = results.Count(r => r.HasFailure);
+            var reportLines = results.Select(r =>
+                $"[{(r.HasRevoked ? "REVOKED" : r.HasFailure ? "WARNING" : "OK")}] {r.Subject} ({r.Thumbprint[..Math.Min(10, r.Thumbprint.Length)]}…) — {r.Summary}\r\n    Sites: {r.Sites}");
+
+            var headerText = $"Checked {results.Count} unique certificate(s) online via CRL/OCSP: {revokedCount} REVOKED, {issueCount} warning/inconclusive.";
+            using var reportDlg = new TextReportDialog("Bulk Online Revocation Check (CRL / OCSP)", headerText, string.Join("\r\n\r\n", reportLines));
+            reportDlg.ShowDialog(this);
+            _status.Text = headerText;
+        }
+        finally
+        {
+            _probing = false;
+            if (!IsDisposed) UpdateActionButtons();
+        }
     }
 
     private void OpenCsrDialog(string initialHost = "")

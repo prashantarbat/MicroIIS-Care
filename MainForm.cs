@@ -107,6 +107,9 @@ public sealed partial class MainForm : Form
     private bool _farmBusy;
     private bool _siteMigrationBusy;
     private bool _readinessBusy;
+    private bool _allowRealExit;
+    private NotifyIcon? _trayIcon;
+    private readonly System.Windows.Forms.Timer _trayTimer = new() { Interval = 3_600_000 };
 
     public MainForm() : this(null) { }
 
@@ -128,9 +131,20 @@ public sealed partial class MainForm : Form
         MinimumSize = new Size(1100, 650);
         FormClosing += (_, e) =>
         {
-            if (!_siteMigrationBusy) return;
-            e.Cancel = true;
-            Refuse("Wait for the website migration to finish before closing MICRO-ISS-Manager.", "Website migration in progress");
+            if (_siteMigrationBusy)
+            {
+                e.Cancel = true;
+                Refuse("Wait for the website migration to finish before closing MICRO-ISS-Manager.", "Website migration in progress");
+                return;
+            }
+
+            if (_settings.MinimizeToTrayMonitor && !_allowRealExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                ConfigureTrayMonitor();
+                Hide();
+                _trayIcon?.ShowBalloonTip(3500, "MICRO-ISS-Manager", "Still monitoring certificates & IIS security updates in the tray. Double-click to open or right-click Exit.", ToolTipIcon.Info);
+            }
         };
 
         var top = GridHelper.CreateActionFlowBar(
@@ -248,11 +262,21 @@ public sealed partial class MainForm : Form
         UpdateActionButtons();
         _handoffDebounce.Tick += (_, _) => OnHandoffWatcherTick();
         ConfigureHandoffWatcher();
+        _trayTimer.Tick += (_, _) => OnTrayMonitorTick();
+        ConfigureTrayMonitor();
         FormClosed += (_, _) =>
         {
             _handoffDebounce.Stop();
             _handoffDebounce.Dispose();
             _handoffWatcher?.Dispose();
+            _trayTimer.Stop();
+            _trayTimer.Dispose();
+            if (_trayIcon is not null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
         };
 
         _status.Text = IsAdministrator()
@@ -291,7 +315,7 @@ public sealed partial class MainForm : Form
         relaunchItem.Visible = !IsAdministrator();
         fileMenu.DropDownItems.Add(relaunchItem);
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(MakeMenuItem("E&xit", Keys.Alt | Keys.F4, (_, _) => Close()));
+        fileMenu.DropDownItems.Add(MakeMenuItem("E&xit", Keys.Alt | Keys.F4, (_, _) => { _allowRealExit = true; Close(); }));
 
         // View menu
         var viewMenu = new ToolStripMenuItem("&View");
@@ -473,6 +497,15 @@ public sealed partial class MainForm : Form
             case AssistantAction.FixAllBrokenOrExpiring:
                 RunGuidedFixAll();
                 break;
+            case AssistantAction.OpenAcme:
+                OpenAcmeDialog(dlg.ChosenBinding);
+                break;
+            case AssistantAction.CheckReachability:
+                OpenExternalReachabilityCheck();
+                break;
+            case AssistantAction.OpenSecurityPack:
+                OpenServerSafetyPreset();
+                break;
         }
     }
 
@@ -539,6 +572,35 @@ public sealed partial class MainForm : Form
         base.OnShown(e);
         RefreshData();
         _ = RefreshIisPatchFeedAsync();
+
+        if (_settings.ShowWelcomeOnStartup && _resumeState is null)
+            ShowStartupWelcome();
+    }
+
+    private void ShowStartupWelcome()
+    {
+        using var dlg = new WelcomeDialog();
+        dlg.ShowDialog(this);
+
+        if (dlg.DontShowAgain)
+        {
+            var updated = (_settings with { ShowWelcomeOnStartup = false }).Normalized();
+            if (_settingsService.Save(updated).Ok)
+                _settings = updated;
+        }
+
+        switch (dlg.SelectedAction)
+        {
+            case WelcomeAction.Patches:
+                OpenIisPatchCheck();
+                break;
+            case WelcomeAction.CertificateWizard:
+                OpenEasyCertificateWizard();
+                break;
+            case WelcomeAction.DemoMode:
+                if (!_demoMode) ToggleDemoMode();
+                break;
+        }
     }
 
     private void AttachContextMenus()
@@ -615,7 +677,9 @@ public sealed partial class MainForm : Form
         _addBinding.Enabled = canMutate;
         _removeBinding.Enabled = canMutate;
         _restartSite.Enabled = canMutate;
+        _checkAllRevocation.Enabled = !_probing;
         _removeUnusedCert.Enabled = canMutate;
+        _cleanAllExpiredCerts.Enabled = canMutate;
         _syncHttpSys.Enabled = canMutate;
         _deleteOrphanMapping.Enabled = canMutate;
         _ccsConfigure.Enabled = canMutate;
@@ -1537,7 +1601,76 @@ public sealed partial class MainForm : Form
         _handoffCaption.Text = $"New certificate files folder: {_settings.HandoffFolder}";
         _farmServersBox.Text = string.IsNullOrWhiteSpace(_settings.RemoteServers) ? Environment.MachineName : _settings.RemoteServers;
         ConfigureHandoffWatcher();
+        ConfigureTrayMonitor();
         RefreshData();
+    }
+
+    private void ConfigureTrayMonitor()
+    {
+        if (!_settings.MinimizeToTrayMonitor)
+        {
+            _trayTimer.Stop();
+            if (_trayIcon is not null)
+                _trayIcon.Visible = false;
+            return;
+        }
+
+        if (_trayIcon is null)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Open MICRO-ISS-Manager", null, (_, _) =>
+            {
+                Show();
+                WindowState = FormWindowState.Normal;
+                Activate();
+            });
+            menu.Items.Add("Check Websites & Patches Now", null, (_, _) =>
+            {
+                RefreshData();
+                _ = RefreshIisPatchFeedAsync();
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit", null, (_, _) =>
+            {
+                _allowRealExit = true;
+                Close();
+            });
+
+            _trayIcon = new NotifyIcon
+            {
+                Text = $"MICRO-ISS-Manager V{AppInfo.Version}",
+                Icon = Icon ?? SystemIcons.Shield,
+                ContextMenuStrip = menu
+            };
+            _trayIcon.DoubleClick += (_, _) =>
+            {
+                Show();
+                WindowState = FormWindowState.Normal;
+                Activate();
+            };
+        }
+
+        _trayIcon.Visible = true;
+        _trayTimer.Start();
+    }
+
+    private void OnTrayMonitorTick()
+    {
+        RefreshData();
+        _ = RefreshIisPatchFeedAsync();
+
+        if (_trayIcon is null || !_trayIcon.Visible || Visible)
+            return;
+
+        var crit = _detailedFindings.Count(f => !f.SuppressionActive && f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        if (crit > 0)
+        {
+            _trayIcon.ShowBalloonTip(
+                5000,
+                "MICRO-ISS-Manager Alert",
+                $"{crit} urgent SSL or IIS security issue(s) need attention. Double-click to inspect.",
+                ToolTipIcon.Warning);
+        }
     }
 
     private void ConfigureHandoffWatcher()

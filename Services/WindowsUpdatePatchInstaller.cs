@@ -82,6 +82,29 @@ public sealed partial class WindowsUpdatePatchInstaller
             sink.Add(match.Value.ToUpperInvariant());
     }
 
+    public static bool IsWsusManaged()
+    {
+        try
+        {
+            var val = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU",
+                "UseWUServer",
+                0);
+            return val is int i && i == 1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string BuildCatalogSearchUrl(IReadOnlyList<string> kbs)
+    {
+        var first = kbs.FirstOrDefault(k => !string.IsNullOrWhiteSpace(k));
+        var query = string.IsNullOrWhiteSpace(first) ? "IIS security update Windows" : first.Trim();
+        return $"https://www.catalog.update.microsoft.com/Search.aspx?q={Uri.EscapeDataString(query)}";
+    }
+
     public async Task<PatchInstallResult> ScanAndInstallAsync(
         IReadOnlyList<string> targetKbs,
         bool forceAllPendingSecurityUpdates,
@@ -139,47 +162,77 @@ public sealed partial class WindowsUpdatePatchInstaller
                         "");
                 }
 
-                cancellationToken.ThrowIfCancellationRequested();
-                var (resultCode, rebootRequired, installError) = _session.DownloadAndInstall(matched, progress);
-                if (!string.IsNullOrEmpty(installError))
+                var installedTitles = new List<string>();
+                var anyReboot = false;
+                var lastResultCode = 2;
+
+                for (var idx = 0; idx < matched.Count; idx++)
                 {
-                    _recordJournal("IIS security patch install", string.Join(", ", matched.Select(m => m.Title)), installError, "Failed.", false);
-                    return new PatchInstallResult(
-                        false,
-                        rebootRequired,
-                        pending.Count,
-                        matched.Count,
-                        0,
-                        $"Installation failed: {installError}",
-                        Array.Empty<string>(),
-                        installError);
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        var cancelMsg = installedTitles.Count > 0
+                            ? $"Cancelled after installing {installedTitles.Count} of {matched.Count} update(s)."
+                            : "Update check was cancelled.";
+                        return new PatchInstallResult(
+                            installedTitles.Count > 0,
+                            anyReboot,
+                            pending.Count,
+                            matched.Count,
+                            installedTitles.Count,
+                            cancelMsg,
+                            installedTitles,
+                            installedTitles.Count > 0 ? "" : "Cancelled.");
+                    }
+
+                    var candidate = matched[idx];
+                    progress?.Report($"Installing update {idx + 1} of {matched.Count}: {candidate.Title}…");
+
+                    var (resultCode, rebootRequired, installError) = _session.DownloadAndInstall([candidate], progress);
+                    anyReboot |= rebootRequired;
+                    lastResultCode = resultCode;
+
+                    if (!string.IsNullOrEmpty(installError))
+                    {
+                        _recordJournal("IIS security patch install", candidate.Title, installError, "Failed.", false);
+                        return new PatchInstallResult(
+                            false,
+                            anyReboot,
+                            pending.Count,
+                            matched.Count,
+                            installedTitles.Count,
+                            $"Installation failed on '{candidate.Title}': {installError}",
+                            installedTitles,
+                            installError);
+                    }
+
+                    if (resultCode is 2 or 3)
+                        installedTitles.Add(candidate.Title);
                 }
 
-                var titles = matched.Select(m => m.Title).ToList();
-                var ok = resultCode is 2 or 3; // 2 = Succeeded, 3 = SucceededWithErrors
-                var summary = resultCode switch
+                var ok = installedTitles.Count > 0 && lastResultCode is 2 or 3;
+                var summary = lastResultCode switch
                 {
-                    2 => $"Installed {titles.Count} update(s) successfully." + (rebootRequired ? " Restart Windows to finish." : ""),
-                    3 => $"Installed {titles.Count} update(s) with warnings." + (rebootRequired ? " Restart Windows to finish." : ""),
+                    2 => $"Installed {installedTitles.Count} update(s) successfully." + (anyReboot ? " Restart Windows to finish." : ""),
+                    3 => $"Installed {installedTitles.Count} update(s) with warnings." + (anyReboot ? " Restart Windows to finish." : ""),
                     5 => "Windows Update installation was cancelled.",
-                    _ => $"Windows Update finished with result code {resultCode}."
+                    _ => $"Windows Update finished with result code {lastResultCode}."
                 };
 
                 _recordJournal(
                     "IIS security patch install",
-                    $"{titles.Count} update(s)",
-                    string.Join(" | ", titles),
+                    $"{installedTitles.Count} update(s)",
+                    string.Join(" | ", installedTitles),
                     summary,
                     ok);
 
                 return new PatchInstallResult(
                     ok,
-                    rebootRequired,
+                    anyReboot,
                     pending.Count,
                     matched.Count,
-                    ok ? titles.Count : 0,
+                    installedTitles.Count,
                     summary,
-                    ok ? titles : Array.Empty<string>(),
+                    ok ? installedTitles : Array.Empty<string>(),
                     ok ? "" : summary);
             }, cancellationToken).ConfigureAwait(false);
         }

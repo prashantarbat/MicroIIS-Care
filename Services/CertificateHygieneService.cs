@@ -175,6 +175,29 @@ public static class CertificateHygieneService
         }
     }
 
+    public static (int RemovedCount, int FailedCount, IReadOnlyList<string> Details) RemoveAllExpiredUnusedCertificates(
+        IReadOnlyList<CertificateHygieneRow> rows,
+        string backupFolder)
+    {
+        var candidates = rows.Where(r => r.CanRemove && r.IsExpired).ToList();
+        if (candidates.Count == 0)
+            return (0, 0, Array.Empty<string>());
+
+        var details = new List<string>(candidates.Count);
+        var removed = 0;
+        var failed = 0;
+
+        foreach (var row in candidates)
+        {
+            var (ok, msg) = RemoveUnusedMachineCertificate(row.Thumbprint, row.StoreName, backupFolder);
+            if (ok) removed++;
+            else failed++;
+            details.Add(msg);
+        }
+
+        return (removed, failed, details);
+    }
+
     private static DateTime? ParseDate(string value) =>
         DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? date

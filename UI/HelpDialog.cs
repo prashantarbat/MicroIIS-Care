@@ -556,6 +556,7 @@ public sealed class HelpDialog : Form
                     "• F8          — Open interactive Findings explorer\n" +
                     "• Ctrl+I      — Import PFX into LocalMachine\\My\n" +
                     "• Ctrl+E      — Export Compliance Report (HTML / CSV / JSON)\n" +
+                    "• Ctrl+K      — Quick Launch Command Palette (search any tab or tool)\n" +
                     "• Ctrl+1..7   — Switch directly between Tabs 1 through 7\n" +
                     "• Alt+F4      — Exit application\n" +
                     "• Esc         — Close modal dialogs (Help, About, Settings, Details, Findings, CSR, Pickers)"),
@@ -579,7 +580,7 @@ public sealed class HelpDialog : Form
                     "• Enter comma-separated hostnames (for example: localhost, web02, web03.corp.local) and click 'Check servers now' (or 'Save server list').\n" +
                     "• The local host is read directly via IIS APIs; remote hosts are queried concurrently in pure C# using Admin$ configuration + Remote Registry + CryptoAPI (zero PowerShell or external shell processes).\n" +
                     "• The consistency column highlights nodes in Red ('DRIFT') whenever servers serve different thumbprints or SSL modes for the same host:port, and Amber when a binding exists on only some servers.\n" +
-                    "• Click 'Fix drift across servers…' to align CCS certificate files across UNC paths, re-bind local IIS websites, or update remote IIS bindings where the certificate already exists in LocalMachine\\My.\n" +
+                    "• Click 'Fix drift across servers…' to open the Farm Drift checklist dialog (with SCHANNEL TLS 1.2/1.0 policy parity across servers, per-row selection, and optional .pfx deployment).\n" +
                     "• Click 'Save list to a file…' to export the cross-server CSV inventory."),
                 new("Simple View vs. IT Pro View & 3-Step Wizard",
                     "MICRO-ISS-Manager starts in Simple View by default so anyone can check website safety without technical clutter:\n" +
@@ -737,16 +738,15 @@ public sealed class HelpDialog : Form
         new(
             HelpTopicKey.AcmeAndNative,
             "19. Free Public Certificates (ACME) & Native Engine",
-            "Built-in pure C# Let's Encrypt issuance, automatic Task Scheduler renewal, native httpapi.dll bindings, and Demo Mode.",
+            "Built-in pure C# Let's Encrypt & custom ACME issuance, EAB/DNS-01, port-80 pre-flight test, managed renewals, and Demo Mode.",
             [
-                new("Built-in Let's Encrypt (ACME v2) Wizard",
+                new("Built-in ACME v2 & Enterprise CA Wizard",
                     "Open from Home ('4. Get a Free Let's Encrypt Cert'), Step 1 of the 3-Step Certificate Wizard, or View → Get Free Let's Encrypt / ACME Certificate…:\n" +
-                    "• Generates a DPAPI-protected ES256 ACME account key under %LocalAppData%\\MicronIISSSLManager.\n" +
-                    "• Automatically writes the HTTP-01 challenge file into <site-root>\\.well-known\\acme-challenge\\<token> and cleans it up in a finally block.\n" +
-                    "• Test safely first using Let's Encrypt Staging (no public rate limits), then switch to Production for browser-trusted certificates.\n" +
+                    "• Supports Let's Encrypt Staging/Production plus optional Custom ACME Directory URL and External Account Binding (EAB Key ID + HMAC) under Enterprise / Wildcard options.\n" +
+                    "• Supports HTTP-01 site-root verification (with automatic port-80 pre-flight check before Production requests and built-in redirect exception '^/\\.well-known/acme-challenge/' in HTTPS redirect rules) and guided DNS-01 TXT verification for *.wildcard domains.\n" +
                     "• Installs the signed certificate + intermediate chain into LocalMachine\\My and optionally attaches it to the selected IIS binding with a backup and live TLS check."),
-                new("Automatic ACME Renewal (--renew-acme)",
-                    "Each issued certificate profile is saved to %ProgramData%\\MICRON\\IIS-SSL-Manager\\acme-managed.json. Enable 'Auto-renew expiring Let's Encrypt certificates (--renew-acme)' inside View → Automatic Daily Audits… (or pass --renew-acme on the CLI) to automatically renew certificates inside your renewal window."),
+                new("Managed Auto-Renewals & --renew-acme",
+                    "Use the 'Managed Auto-Renewals' tab inside the ACME dialog to inspect saved profiles, switch Staging → Production, renew due certs now, or remove schedules. Enable '--renew-acme' inside View → Automatic Daily Audits… for automated Task Scheduler renewals."),
                 new("Native httpapi.dll & Demo / Practice Mode",
                     "• HTTP.sys reads, writes, and deletes try the native Windows HTTP Server API (httpapi.dll) directly before falling back to netsh.exe.\n" +
                     "• Toggle View → Toggle Demo / Practice Mode (or 'Try Demo Mode' when IIS is absent) to practice inspecting Safe, Expiring, Expired, and No-HTTPS sample websites with zero server changes.")
@@ -754,8 +754,8 @@ public sealed class HelpDialog : Form
 
         new(
             HelpTopicKey.ReachabilityAndSecurityPack,
-            "20. External Reachability & Security Pack",
-            "Diagnosing public DNS/firewall/TLS reachability and applying unified TLS + CIS IIS hardening in one step.",
+            "20. External Reachability, Security Pack & Shortcuts",
+            "Diagnosing DNS/firewall/TLS reachability, applying unified TLS + CIS IIS hardening, Ctrl+K launcher, and Home change deltas.",
             [
                 new("External Reachability Check",
                     "Open from Home ('5. Check Internet & Firewall') or View → Check External Reachability (DNS / Firewall)…:\n" +
@@ -763,7 +763,10 @@ public sealed class HelpDialog : Form
                     "• Inspects Windows Firewall inbound rules natively via HNetCfg.FwPolicy2 COM.\n" +
                     "• Connects to the resolved public/external IP on port 443 and compares the served TLS certificate against IIS."),
                 new("Recommended Server Security Pack",
-                    "Open from Home ('6. Protect This Server') or View → Recommended Server Security Pack… to preview and apply Modern SCHANNEL TLS hardening together with low-risk CIS IIS 10 controls (leaving strict extension blocking 4.7 optional) after automatic backups.")
+                    "Open from Home ('6. Protect This Server') or View → Recommended Server Security Pack… to preview and apply Modern SCHANNEL TLS hardening together with low-risk CIS IIS 10 controls (leaving strict extension blocking 4.7 optional) after automatic backups."),
+                new("Ctrl+K Command Palette & Last-Check Change Delta",
+                    "• Press Ctrl+K (or View → Quick Launch Commands…) to jump to any tab, check, or wizard by keyword.\n" +
+                    "• Home automatically tracks changes against your previous IIS check and links to a read-only drift comparison when anything changes.")
             ])
     ];
 }

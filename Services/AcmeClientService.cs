@@ -1025,6 +1025,34 @@ public sealed partial class AcmeClientService
         }
     }
 
+    public static (bool Found, string Thumbprint, DateTime NotAfter) FindExistingValidMachineCert(
+        IReadOnlyList<string> domains,
+        int minValidDays = 14)
+    {
+        if (domains.Count == 0)
+            return (false, "", default);
+
+        try
+        {
+            var cutoff = DateTime.Now.AddDays(minValidDays);
+            using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+            store.Open(OpenFlags.ReadOnly);
+            var match = store.Certificates
+                .Cast<X509Certificate2>()
+                .Where(c => c.HasPrivateKey && c.NotBefore <= DateTime.Now && c.NotAfter > cutoff)
+                .OrderByDescending(c => c.NotAfter)
+                .FirstOrDefault(c => domains.All(d => CertificateService.CoversHost(c, d)));
+
+            return match is not null
+                ? (true, match.Thumbprint ?? "", match.NotAfter)
+                : (false, "", default);
+        }
+        catch
+        {
+            return (false, "", default);
+        }
+    }
+
     private static byte[] DecodeBase64UrlOrStandard(string input)
     {
         var normalized = input.Trim().Replace('-', '+').Replace('_', '/');

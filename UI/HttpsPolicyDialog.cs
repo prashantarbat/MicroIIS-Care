@@ -36,6 +36,8 @@ public sealed class HttpsPolicyDialog : Form
         BackColor = Color.White
     };
     private readonly Button _apply = new() { Text = "Apply to web.config…" };
+    private readonly Button _undoLast = new() { Text = "Undo This Change…", Enabled = false };
+    private WebConfigBackupRecord? _lastBackup;
 
     /// <summary>True when the web.config was written in this session.</summary>
     public bool Changed { get; private set; }
@@ -90,7 +92,9 @@ public sealed class HttpsPolicyDialog : Form
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         _apply.Enabled = isAdministrator;
         _apply.Click += (_, _) => ApplyChange();
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, _apply);
+        GridHelper.StyleDangerButton(_undoLast, minWidth: 155);
+        _undoLast.Click += (_, _) => UndoLastChange();
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, _apply, _undoLast);
 
         Controls.Add(_preview);
         Controls.Add(options);
@@ -171,7 +175,28 @@ public sealed class HttpsPolicyDialog : Form
         }
 
         Changed = true;
+        _lastBackup = result.Backup;
+        _undoLast.Enabled = _lastBackup is not null;
         MessageBox.Show(this, result.Detail, "web.config updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
         UpdatePreview();
+    }
+
+    private void UndoLastChange()
+    {
+        if (_lastBackup is null) return;
+        if (MessageBox.Show(this, "Restore web.config to how it was right before this change?", "Undo change",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        var res = _service.Restore(_lastBackup);
+        _journal("HSTS / HTTPS redirect undo", _siteName, res.Ok ? res.Detail : res.Error, res.Ok, "Quick undo from dialog.");
+        MessageBox.Show(this, res.Ok ? res.Detail : res.Error, res.Ok ? "Restored" : "Restore failed",
+            MessageBoxButtons.OK, res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        if (res.Ok)
+        {
+            _lastBackup = null;
+            _undoLast.Enabled = false;
+            UpdatePreview();
+        }
     }
 }

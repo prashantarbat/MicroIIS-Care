@@ -15,6 +15,8 @@ public sealed class SettingsDialog : Form
     private readonly NumericUpDown _keepMin = new() { Minimum = 1, Maximum = 100, Width = 110 };
     private readonly TextBox _acmeClientPath = new() { Width = 460 };
     private readonly TextBox _remoteServers = new() { Width = 460, PlaceholderText = "For example: web01, web02.corp.local (leave blank if you only use this computer)" };
+    private readonly CheckBox _showWelcome = new() { Text = "Show welcome chooser on startup", AutoSize = true };
+    private readonly CheckBox _trayMonitor = new() { Text = "Minimize to tray & watch expiry / patch status", AutoSize = true };
 
     public AppSettings ResultSettings { get; private set; }
 
@@ -27,8 +29,8 @@ public sealed class SettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(860, 650);
-        MinimumSize = new Size(760, 560);
+        ClientSize = new Size(880, 710);
+        MinimumSize = new Size(760, 580);
         BackColor = Color.White;
 
         var norm = current.Normalized();
@@ -39,6 +41,8 @@ public sealed class SettingsDialog : Form
         _keepMin.Value = norm.BackupKeepMinPerTarget;
         _acmeClientPath.Text = norm.AcmeClientPath;
         _remoteServers.Text = norm.RemoteServers;
+        _showWelcome.Checked = norm.ShowWelcomeOnStartup;
+        _trayMonitor.Checked = norm.MinimizeToTrayMonitor;
 
         var layout = new TableLayoutPanel
         {
@@ -137,6 +141,13 @@ public sealed class SettingsDialog : Form
         AddRow("Other servers to check (optional)", _remoteServers,
             "Type server names separated by commas. Leave this blank if you only use this computer.");
 
+        AddSection("Startup & Desktop Monitor");
+        var uxPanel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        uxPanel.Controls.Add(_showWelcome);
+        uxPanel.Controls.Add(_trayMonitor);
+        AddRow("Startup & system tray behavior", uxPanel,
+            "When minimized to tray, closing the window minimizes to the Windows notification area so expiry/patch warnings remain visible.");
+
         var note = new Label
         {
             Text = $"Your settings are saved in: {AppSettingsService.DefaultSettingsPath}",
@@ -152,6 +163,12 @@ public sealed class SettingsDialog : Form
         var ok = new Button { Text = "Save settings", DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
         var reset = new Button { Text = "Reset to defaults" };
+        var exportProfile = new Button { Text = "Export Profile…" };
+        var importProfile = new Button { Text = "Import Profile…" };
+        exportProfile.Click += (_, _) => ExportProfile();
+        importProfile.Click += (_, _) => ImportProfile();
+        GridHelper.StyleButton(exportProfile, minWidth: 125);
+        GridHelper.StyleButton(importProfile, minWidth: 125);
         reset.Click += (_, _) =>
         {
             var def = new AppSettings();
@@ -162,9 +179,11 @@ public sealed class SettingsDialog : Form
             _keepMin.Value = def.BackupKeepMinPerTarget;
             _acmeClientPath.Text = def.AcmeClientPath;
             _remoteServers.Text = def.RemoteServers;
+            _showWelcome.Checked = def.ShowWelcomeOnStartup;
+            _trayMonitor.Checked = def.MinimizeToTrayMonitor;
         };
 
-        var buttons = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel, reset);
+        var buttons = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, ok, cancel, reset, exportProfile, importProfile);
         GridHelper.StylePrimaryButton(ok, minWidth: 120);
 
         Controls.Add(layout);
@@ -256,9 +275,65 @@ public sealed class SettingsDialog : Form
                 BackupRetentionDays = (int)_retentionDays.Value,
                 BackupKeepMinPerTarget = (int)_keepMin.Value,
                 AcmeClientPath = _acmeClientPath.Text.Trim(),
-                RemoteServers = _remoteServers.Text.Trim()
+                RemoteServers = _remoteServers.Text.Trim(),
+                ShowWelcomeOnStartup = _showWelcome.Checked,
+                MinimizeToTrayMonitor = _trayMonitor.Checked
             }).Normalized();
         }
         base.OnFormClosing(e);
+    }
+
+    private AppSettings BuildCurrentSettings() => (ResultSettings with
+    {
+        RenewalWindowDays = (int)_windowDays.Value,
+        HandoffFolder = _handoff.Text.Trim(),
+        BackupFolder = _backup.Text.Trim(),
+        BackupRetentionDays = (int)_retentionDays.Value,
+        BackupKeepMinPerTarget = (int)_keepMin.Value,
+        AcmeClientPath = _acmeClientPath.Text.Trim(),
+        RemoteServers = _remoteServers.Text.Trim(),
+        ShowWelcomeOnStartup = _showWelcome.Checked,
+        MinimizeToTrayMonitor = _trayMonitor.Checked
+    }).Normalized();
+
+    private void ExportProfile()
+    {
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Zero-Secret Server Profile",
+            Filter = "Profile Bundle (*.zip)|*.zip",
+            FileName = $"MICRO-ISS-Profile-{Environment.MachineName}-{DateTime.Now:yyyyMMdd}.zip"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        var (ok, msg) = AppSettingsService.ExportProfileBundle(sfd.FileName, BuildCurrentSettings());
+        MessageBox.Show(this, msg, ok ? "Profile exported" : "Export failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+    }
+
+    private void ImportProfile()
+    {
+        using var ofd = new OpenFileDialog
+        {
+            Title = "Import Zero-Secret Server Profile",
+            Filter = "Profile Bundle (*.zip)|*.zip"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        var svc = new AppSettingsService();
+        var (ok, imported, _, msg) = svc.ImportProfileBundle(ofd.FileName);
+        if (ok && imported is not null)
+        {
+            _windowDays.Value = imported.RenewalWindowDays;
+            _handoff.Text = imported.HandoffFolder;
+            _backup.Text = imported.BackupFolder;
+            _retentionDays.Value = imported.BackupRetentionDays;
+            _keepMin.Value = imported.BackupKeepMinPerTarget;
+            _acmeClientPath.Text = imported.AcmeClientPath;
+            _remoteServers.Text = imported.RemoteServers;
+            _showWelcome.Checked = imported.ShowWelcomeOnStartup;
+            _trayMonitor.Checked = imported.MinimizeToTrayMonitor;
+            ResultSettings = imported;
+        }
+        MessageBox.Show(this, msg, ok ? "Profile imported" : "Import failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 }

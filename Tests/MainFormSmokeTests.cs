@@ -150,6 +150,9 @@ public sealed class MainFormSmokeTests
                     new CcsState());
                 _ = farmDriftDlg.Handle;
 
+                using var welcomeDlg = new WelcomeDialog();
+                _ = welcomeDlg.Handle;
+
                 var demoModeField = form.GetType().GetField("_demoMode", flags)!;
                 var bindingRowsField = form.GetType().GetField("_bindingRows", flags)!;
                 var toggleDemo = form.GetType().GetMethod("ToggleDemoMode", flags)!;

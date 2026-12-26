@@ -1,8 +1,17 @@
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using MicronIISSSLManager.Models;
 
 namespace MicronIISSSLManager.Services;
+
+public sealed record OnlineRevocationBatchRow(
+    string Thumbprint,
+    string Subject,
+    string Sites,
+    bool HasRevoked,
+    bool HasFailure,
+    string Summary);
 
 public sealed record CertificateDetails(
     string SourceLabel,
@@ -217,6 +226,57 @@ public static class CertificateDetailService
 
             return (!ok, summary, (IReadOnlyList<string>)lines);
         }, cancellationToken);
+    }
+
+    public static async Task<IReadOnlyList<OnlineRevocationBatchRow>> CheckOnlineRevocationBatchAsync(
+        IReadOnlyList<BindingRecord> bindings,
+        CancellationToken cancellationToken = default)
+    {
+        var grouped = bindings
+            .Where(b => (b.SslFlags & 2) == 0 && !string.IsNullOrWhiteSpace(b.CertificateThumbprint))
+            .GroupBy(b => IisService.Normalize(b.CertificateThumbprint), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var results = new List<OnlineRevocationBatchRow>(grouped.Count);
+        using var gate = new SemaphoreSlim(4);
+
+        var tasks = grouped.Select(async g =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var first = g.First();
+                var sites = string.Join(", ", g.Select(b => $"{b.SiteName} ({b.DisplayHost})").Distinct(StringComparer.OrdinalIgnoreCase));
+                using var cert = IisService.FindCertificate(first.CertificateThumbprint, string.IsNullOrWhiteSpace(first.CertificateStore) ? "My" : first.CertificateStore);
+                if (cert is null)
+                {
+                    return new OnlineRevocationBatchRow(
+                        first.CertificateThumbprint,
+                        first.CertificateSubject,
+                        sites,
+                        HasRevoked: false,
+                        HasFailure: true,
+                        Summary: "Certificate missing from LocalMachine store.");
+                }
+
+                var (hasFailure, summary, _) = await CheckOnlineRevocationAsync(cert.RawData, cancellationToken).ConfigureAwait(false);
+                var hasRevoked = summary.StartsWith("REVOKED", StringComparison.OrdinalIgnoreCase);
+                return new OnlineRevocationBatchRow(
+                    cert.Thumbprint ?? first.CertificateThumbprint,
+                    cert.Subject,
+                    sites,
+                    hasRevoked,
+                    hasFailure,
+                    summary);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        });
+
+        results.AddRange(await Task.WhenAll(tasks).ConfigureAwait(false));
+        return results.OrderByDescending(r => r.HasRevoked).ThenByDescending(r => r.HasFailure).ToList();
     }
 
     private static string DescribePublicKey(X509Certificate2 cert, out string warning)

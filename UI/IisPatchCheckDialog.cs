@@ -114,6 +114,7 @@ public sealed class IisPatchCheckDialog : Form
         installMenu.Items.Add("Force Install ALL Pending Windows Security Updates", null, async (_, _) => await RunPatchInstallAsync(forceAllSecurity: true));
         installMenu.Items.Add(new ToolStripSeparator());
         installMenu.Items.Add("Install Offline Update File (.msu)…", null, async (_, _) => await InstallOfflineMsuAsync());
+        installMenu.Items.Add("Open Microsoft Update Catalog for Missing KBs…", null, (_, _) => OpenUpdateCatalog());
         installMenu.Items.Add(new ToolStripSeparator());
         installMenu.Items.Add("Export Offline Feed (.json) for Air-Gapped Servers…", null, (_, _) => ExportOfflineFeed());
         installMenu.Items.Add("Import Offline Feed (.json)…", null, (_, _) => ImportOfflineFeed());
@@ -256,6 +257,20 @@ public sealed class IisPatchCheckDialog : Form
         {
             _installing = false;
             if (!IsDisposed) SetBusy(false);
+        }
+    }
+
+    private void OpenUpdateCatalog()
+    {
+        var kbs = WindowsUpdatePatchInstaller.ExtractTargetKbs(_result);
+        var url = WindowsUpdatePatchInstaller.BuildCatalogSearchUrl(kbs);
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Open this URL to download the .msu update:\n{url}\n\n({ex.Message})", "Microsoft Update Catalog", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
@@ -469,7 +484,11 @@ public sealed class IisPatchCheckDialog : Form
     private string ComputerLine()
     {
         var line = $"This computer: {_result.WindowsText}. IIS: {(_result.IisInstalled ? "installed" : "not installed")}.";
-        return _result.RestartPending ? line + " Windows says a restart is still waiting." : line;
+        if (_result.RestartPending)
+            line += " Windows says a restart is still waiting.";
+        if (WindowsUpdatePatchInstaller.IsWsusManaged())
+            line += " (WSUS managed — use Update Catalog if KBs are not yet approved.)";
+        return line;
     }
 
     private void ShowDetail()

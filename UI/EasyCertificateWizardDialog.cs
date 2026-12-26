@@ -82,6 +82,11 @@ public sealed class EasyCertificateWizardDialog : Form
     };
     private readonly ProgressBar _progress = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 24, Height = 18, Visible = false, Dock = DockStyle.Top };
     private readonly Label _resultBox = new() { AutoSize = true, MaximumSize = new Size(680, 0), Font = new Font("Segoe UI", 10f), Visible = false };
+    private readonly Button _openSiteBtn = new() { Text = "Open website in browser\u2026", Visible = false };
+    private readonly Button _undoChangesBtn = new() { Text = "Undo this change\u2026", Visible = false };
+    private readonly List<BindingBackupRecord> _appliedBindingBackups = new();
+    private readonly List<WebConfigBackupRecord> _appliedWebConfigBackups = new();
+    private string _firstSiteTestUrl = "";
     private readonly List<string> _createdTempPfxPaths = new();
 
     // Navigation buttons
@@ -316,6 +321,16 @@ public sealed class EasyCertificateWizardDialog : Form
         layout.Controls.Add(_redirectHttpCheckbox, 0, 3);
         layout.Controls.Add(_progress, 0, 4);
         layout.Controls.Add(_resultBox, 0, 5);
+
+        GridHelper.StyleButton(_openSiteBtn, minWidth: 195);
+        GridHelper.StyleDangerButton(_undoChangesBtn, minWidth: 165);
+        _openSiteBtn.Click += (_, _) => LaunchSiteInBrowser();
+        _undoChangesBtn.Click += async (_, _) => await UndoAppliedChangesAsync();
+        var postRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 10, 0, 0) };
+        postRow.Controls.Add(_openSiteBtn);
+        postRow.Controls.Add(_undoChangesBtn);
+        layout.Controls.Add(postRow, 0, 6);
+
         _page3.Controls.Add(layout);
     }
 
@@ -709,6 +724,8 @@ public sealed class EasyCertificateWizardDialog : Form
                 notes.Add($"\u2713 Saved certificate '{_inspectedSubject}' into Windows.");
                 ChangeJournalService.Record("Easy certificate wizard import", thumbprint, _inspectedSubject, "Installed in LocalMachine\\My.", true);
 
+                _appliedBindingBackups.Clear();
+                _appliedWebConfigBackups.Clear();
                 var oldThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var binding in chosen)
                 {
@@ -719,6 +736,13 @@ public sealed class EasyCertificateWizardDialog : Form
                     }
 
                     var backup = _iis.AssignCertificate(binding, thumbprint, "My", _backup);
+                    _appliedBindingBackups.Add(backup);
+                    if (_firstSiteTestUrl.Length == 0 && !string.IsNullOrWhiteSpace(binding.HostName))
+                    {
+                        _firstSiteTestUrl = binding.Port == 443
+                            ? $"https://{binding.HostName}"
+                            : $"https://{binding.HostName}:{binding.Port}";
+                    }
                     var probe = await _tlsProbe.ProbeAsync(binding);
                     var probeNote = probe.Succeeded
                         ? $"Live test OK ({probe.Status})"
@@ -771,6 +795,8 @@ public sealed class EasyCertificateWizardDialog : Form
                         }
 
                         var policyRes = policySvc.Apply(policyPreview, policyOpts, _backup.BackupFolder);
+                        if (policyRes.Ok && policyRes.Backup is { } wcBackup)
+                            _appliedWebConfigBackups.Add(wcBackup);
                         notes.Add(policyRes.Ok
                             ? $"\u2713 Enabled HTTP\u2192HTTPS redirect & HSTS on {siteGroup.First().SiteName}."
                             : $"\u2022 Redirect/HSTS issue on {siteGroup.First().SiteName}: {policyRes.Error}");
@@ -797,6 +823,8 @@ public sealed class EasyCertificateWizardDialog : Form
             _resultBox.Text = string.Join(Environment.NewLine, outcomeLines);
             _resultBox.ForeColor = Color.FromArgb(22, 101, 52);
             _resultBox.Visible = true;
+            _openSiteBtn.Visible = _firstSiteTestUrl.Length > 0;
+            _undoChangesBtn.Visible = _appliedBindingBackups.Count > 0 || _appliedWebConfigBackups.Count > 0;
             StylePill(_step3Pill, active: false, completed: true);
             UpdateButtons();
         }
@@ -811,6 +839,69 @@ public sealed class EasyCertificateWizardDialog : Form
             _backBtn.Enabled = true;
             _nextBtn.Enabled = true;
             _cancelBtn.Enabled = true;
+        }
+    }
+
+    private void LaunchSiteInBrowser()
+    {
+        if (string.IsNullOrWhiteSpace(_firstSiteTestUrl)) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_firstSiteTestUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not launch browser: {ex.Message}", "Open website", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task UndoAppliedChangesAsync()
+    {
+        if (MessageBox.Show(
+                this,
+                "Put back the previous certificate(s) and web.config settings saved before this wizard ran?",
+                "Undo changes",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        _undoChangesBtn.Enabled = false;
+        try
+        {
+            var rollbackNotes = await Task.Run(() =>
+            {
+                var list = new List<string>();
+                var policySvc = new HttpsPolicyService();
+                foreach (var wc in _appliedWebConfigBackups)
+                {
+                    var rr = policySvc.Restore(wc);
+                    list.Add(rr.Ok ? $"\u2713 Reverted web.config for {wc.SiteName}." : $"\u2022 web.config restore issue: {rr.Error}");
+                }
+
+                var rollback = new RollbackService();
+                foreach (var b in _appliedBindingBackups)
+                {
+                    var report = rollback.Restore(b);
+                    list.Add($"\u2713 Restored binding backup for {b.SiteName} ({b.BindingInformation}).");
+                    ChangeJournalService.Record("Wizard quick undo", $"{b.SiteName} ({b.BindingInformation})", report.Summary, "Restored from wizard.", report.Succeeded);
+                }
+
+                return list;
+            });
+
+            if (IsDisposed) return;
+            _resultBox.Text = string.Join(Environment.NewLine, rollbackNotes);
+            _resultBox.ForeColor = Color.FromArgb(146, 64, 14);
+            _summaryTitle.Text = "Previous settings restored";
+            _undoChangesBtn.Visible = false;
+        }
+        finally
+        {
+            if (!IsDisposed)
+                _undoChangesBtn.Enabled = true;
         }
     }
 

@@ -42,6 +42,8 @@ public sealed class ServerSafetyPresetDialog : Form
     };
     private readonly Label _statusLabel = new() { AutoSize = true, MaximumSize = new Size(640, 0) };
     private readonly Button _applyBtn = new() { Text = "Apply Security Pack…" };
+    private readonly Button _undoTlsBtn = new() { Text = "Undo TLS Change…", Enabled = false };
+    private string _lastTlsBackupJson = "";
 
     public bool Changed { get; private set; }
 
@@ -92,9 +94,11 @@ public sealed class ServerSafetyPresetDialog : Form
 
         _applyBtn.Enabled = _isAdmin;
         _applyBtn.Click += async (_, _) => await ApplyPresetAsync();
+        GridHelper.StyleDangerButton(_undoTlsBtn, minWidth: 155);
+        _undoTlsBtn.Click += (_, _) => UndoLastTls();
         var closeBtn = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         GridHelper.StylePrimaryButton(_applyBtn, minWidth: 185);
-        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn, _applyBtn);
+        var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn, _applyBtn, _undoTlsBtn);
 
         layout.Controls.Add(intro, 0, 0);
         layout.Controls.Add(banner, 0, 1);
@@ -154,12 +158,13 @@ public sealed class ServerSafetyPresetDialog : Form
 
         try
         {
-            var (notes, allOk) = await Task.Run(() =>
+            var (notes, allOk, savedTlsJson) = await Task.Run(() =>
             {
                 var summary = new List<string>();
                 Directory.CreateDirectory(_backupFolder);
                 var tlsBackup = Path.Combine(_backupFolder, $"tls-preset-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-                File.WriteAllText(tlsBackup, TlsHardeningService.CreateBackup(profile, _registry));
+                var backupJson = TlsHardeningService.CreateBackup(profile, _registry);
+                File.WriteAllText(tlsBackup, backupJson);
 
                 var (applied, tlsError) = TlsHardeningService.Apply(profile, _registry);
                 var ok = string.IsNullOrEmpty(tlsError);
@@ -193,12 +198,14 @@ public sealed class ServerSafetyPresetDialog : Form
                     }
                 }
 
-                return (summary, ok);
+                return (summary, ok, backupJson);
             });
 
             if (IsDisposed) return;
 
             Changed = true;
+            _lastTlsBackupJson = savedTlsJson;
+            _undoTlsBtn.Enabled = !string.IsNullOrWhiteSpace(_lastTlsBackupJson);
             InspectCurrentStatus();
             MessageBox.Show(
                 this,
@@ -211,6 +218,26 @@ public sealed class ServerSafetyPresetDialog : Form
         {
             if (!IsDisposed)
                 _applyBtn.Enabled = _isAdmin;
+        }
+    }
+
+    private void UndoLastTls()
+    {
+        if (string.IsNullOrWhiteSpace(_lastTlsBackupJson)) return;
+        if (MessageBox.Show(this, "Put back the previous Windows TLS (SCHANNEL) registry values saved right before this change?",
+                "Undo TLS change", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        var (restored, err) = TlsHardeningService.Restore(_lastTlsBackupJson, _registry);
+        var ok = string.IsNullOrEmpty(err);
+        _journal("Server Security Pack (TLS undo)", "SCHANNEL", ok ? $"Restored {restored} registry settings." : err, ok, "Quick undo.");
+        MessageBox.Show(this, ok ? $"Restored {restored} TLS registry values. Restart IIS or Windows afterward." : err,
+            ok ? "TLS restored" : "Restore failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        if (ok)
+        {
+            _lastTlsBackupJson = "";
+            _undoTlsBtn.Enabled = false;
+            InspectCurrentStatus();
         }
     }
 }

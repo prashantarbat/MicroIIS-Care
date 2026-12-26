@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 
 namespace MicronIISSSLManager.Services;
@@ -15,6 +16,8 @@ public sealed record AppSettings
     public bool HttpSysIssuesOnly { get; init; }
     public bool UnusedExpiredCertsOnly { get; init; }
     public bool EasyMode { get; init; } = true;
+    public bool ShowWelcomeOnStartup { get; init; } = true;
+    public bool MinimizeToTrayMonitor { get; init; } = false;
 
     public AppSettings Normalized() => this with
     {
@@ -151,6 +154,99 @@ public sealed class AppSettingsService
                     // A cleanup failure must not mask the original save result.
                 }
             }
+        }
+    }
+
+    public static (bool Ok, string Message) ExportProfileBundle(
+        string destinationZipPath,
+        AppSettings settings,
+        string? acmeRegistryPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(destinationZipPath))
+            return (false, "Choose a destination .zip file path.");
+
+        var fullZip = Path.GetFullPath(destinationZipPath.Trim());
+        var stage = Path.Combine(Path.GetTempPath(), $"micron-profile-{Guid.NewGuid():N}");
+        var tempZip = Path.Combine(Path.GetTempPath(), $"micron-profile-{Guid.NewGuid():N}.zip");
+
+        try
+        {
+            Directory.CreateDirectory(stage);
+            var normalized = settings.Normalized();
+            File.WriteAllText(Path.Combine(stage, "settings.json"), JsonSerializer.Serialize(normalized, JsonOptions));
+
+            var acmeEntries = AcmeClientService.LoadManagedEntries(acmeRegistryPath);
+            if (acmeEntries.Count > 0)
+                File.WriteAllText(Path.Combine(stage, "acme-managed.json"), JsonSerializer.Serialize(acmeEntries, JsonOptions));
+
+            File.WriteAllText(
+                Path.Combine(stage, "profile-manifest.txt"),
+                $"MICRO-ISS-Manager V{AppInfo.Version} Server Profile\nExportedUtc: {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}Z\nSecrets: None (passwords and DPAPI keys are never exported).\n");
+
+            var dir = Path.GetDirectoryName(fullZip);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            ZipFile.CreateFromDirectory(stage, tempZip, CompressionLevel.Optimal, includeBaseDirectory: false);
+            File.Move(tempZip, fullZip, overwrite: true);
+            return (true, $"Exported server profile ({acmeEntries.Count} ACME profile(s)) to {fullZip}.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return (false, $"Could not export server profile: {ex.Message}");
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+        }
+    }
+
+    public (bool Ok, AppSettings? ImportedSettings, int AcmeCount, string Message) ImportProfileBundle(
+        string sourceZipPath,
+        string? acmeRegistryPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
+            return (false, null, 0, "Selected profile .zip file was not found.");
+
+        var stage = Path.Combine(Path.GetTempPath(), $"micron-profile-in-{Guid.NewGuid():N}");
+        try
+        {
+            ZipFile.ExtractToDirectory(sourceZipPath, stage, overwriteFiles: true);
+            var settingsFile = Path.Combine(stage, "settings.json");
+            if (!File.Exists(settingsFile))
+                return (false, null, 0, "The selected archive does not contain settings.json.");
+
+            var parsed = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(settingsFile), JsonOptions);
+            if (parsed is null)
+                return (false, null, 0, "settings.json inside the archive was empty.");
+
+            var normalized = parsed.Normalized();
+            var saved = Save(normalized, replaceInvalidFile: true);
+            if (!saved.Ok)
+                return (false, null, 0, saved.Error);
+
+            var acmeImported = 0;
+            var acmeFile = Path.Combine(stage, "acme-managed.json");
+            if (File.Exists(acmeFile))
+            {
+                var entries = JsonSerializer.Deserialize<List<AcmeManagedEntry>>(File.ReadAllText(acmeFile), JsonOptions) ?? [];
+                foreach (var entry in entries)
+                {
+                    AcmeClientService.SaveManagedEntry(entry, acmeRegistryPath);
+                    acmeImported++;
+                }
+            }
+
+            return (true, normalized, acmeImported, $"Imported settings and {acmeImported} ACME profile(s).");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return (false, null, 0, $"Could not import server profile: {ex.Message}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
         }
     }
 }

@@ -13,7 +13,10 @@ public enum AssistantAction
     OpenRenewals = 4,
     OpenHttpCoverage = 5,
     InspectCertificate = 6,
-    FixAllBrokenOrExpiring = 7
+    FixAllBrokenOrExpiring = 7,
+    OpenAcme = 8,
+    CheckReachability = 9,
+    OpenSecurityPack = 10
 }
 
 /// <summary>
@@ -57,6 +60,9 @@ public sealed class GuidedSslAssistantDialog : Form
     private readonly Button _inspectBtn = new() { Text = InspectButtonText };
     private readonly Button _addBtn = new() { Text = AddButtonText };
     private readonly Button _coverageBtn = new() { Text = CoverageButtonText };
+    private readonly Button _acmeBtn = new() { Text = "Get free cert (ACME)…" };
+    private readonly Button _reachBtn = new() { Text = "Check firewall & DNS…" };
+    private readonly Button _securityPackBtn = new() { Text = "Security pack…" };
     private readonly Button _fixAllBtn = new() { Text = "Fix all broken websites…", Visible = false };
 
     public AssistantAction ChosenAction { get; private set; } = AssistantAction.None;
@@ -150,6 +156,9 @@ public sealed class GuidedSslAssistantDialog : Form
         GridHelper.StyleButton(_inspectBtn, minWidth: 165);
         GridHelper.StyleButton(_addBtn, minWidth: 185);
         GridHelper.StyleButton(_coverageBtn, minWidth: 175);
+        GridHelper.StyleButton(_acmeBtn, minWidth: 175);
+        GridHelper.StyleButton(_reachBtn, minWidth: 180);
+        GridHelper.StyleButton(_securityPackBtn, minWidth: 145);
 
         _assignBtn.Click += (_, _) => ChooseSelected(AssistantAction.AssignCertificate);
         _fixAllBtn.Click += (_, _) => Choose(AssistantAction.FixAllBrokenOrExpiring, null);
@@ -157,8 +166,11 @@ public sealed class GuidedSslAssistantDialog : Form
         _inspectBtn.Click += (_, _) => ChooseSelected(AssistantAction.InspectCertificate);
         _addBtn.Click += (_, _) => Choose(AssistantAction.AddHttpsBinding, null);
         _coverageBtn.Click += (_, _) => Choose(AssistantAction.OpenHttpCoverage, null);
+        _acmeBtn.Click += (_, _) => ChooseSelected(AssistantAction.OpenAcme);
+        _reachBtn.Click += (_, _) => ChooseSelected(AssistantAction.CheckReachability);
+        _securityPackBtn.Click += (_, _) => Choose(AssistantAction.OpenSecurityPack, null);
 
-        actionRow.Controls.AddRange([_assignBtn, _fixAllBtn, _verifyBtn, _inspectBtn, _addBtn, _coverageBtn]);
+        actionRow.Controls.AddRange([_assignBtn, _fixAllBtn, _verifyBtn, _inspectBtn, _addBtn, _coverageBtn, _acmeBtn, _reachBtn, _securityPackBtn]);
         guidanceBox.Controls.Add(actionRow);
         guidanceBox.Controls.Add(_guidanceBody);
         guidanceBox.Controls.Add(_guidanceTitle);
@@ -202,12 +214,12 @@ public sealed class GuidedSslAssistantDialog : Form
         else if (IisService.IsBindingCritical(b))
         {
             _guidanceTitle.Text = $"Needs fixing: {b.SiteName} ({opt.HostDisplay})";
-            _guidanceBody.Text = $"{DescribePlainIssue(b)}. Click '{AssignButtonText}' to pick a valid certificate that matches this website, or to add a new .pfx file. MICRON saves a backup copy first.";
+            _guidanceBody.Text = $"{DescribePlainIssue(b)}. Click '{AssignButtonText}' to install a .pfx certificate, 'Get free cert (ACME)…' for a free Let's Encrypt certificate, or 'Check firewall & DNS…' if visitors cannot connect.";
         }
         else if (IisService.IsBindingWarning(b))
         {
             _guidanceTitle.Text = $"Check soon: {b.SiteName} ({opt.HostDisplay})";
-            _guidanceBody.Text = $"{DescribePlainIssue(b)}. Click '{AssignButtonText}' to replace it before it ends, or click '{VerifyButtonText}' to see what visitors get now.";
+            _guidanceBody.Text = $"{DescribePlainIssue(b)}. Click '{AssignButtonText}' or 'Get free cert (ACME)…' to replace it before it ends, or click '{VerifyButtonText}' to test live.";
         }
         else
         {

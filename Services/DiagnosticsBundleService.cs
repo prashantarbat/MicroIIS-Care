@@ -85,6 +85,34 @@ public static class DiagnosticsBundleService
             else if (!string.IsNullOrWhiteSpace(journalError))
                 warnings.Add($"Change journal skipped: {journalError}");
 
+            var automation = new StringBuilder();
+            var acmeEntries = AcmeClientService.LoadManagedEntries();
+            automation.AppendLine($"Managed ACME Certificates ({acmeEntries.Count}):");
+            foreach (var e in acmeEntries)
+            {
+                automation.AppendLine($"  - {string.Join(", ", e.Domains)} | {(e.UseDns01 ? "DNS-01" : "HTTP-01")} | {(e.UseStaging ? "Staging" : "Production")} | ExpiresUtc={e.ExpiresUtc:yyyy-MM-dd} | Thumbprint={e.LastThumbprint}");
+            }
+            automation.AppendLine();
+            var schedStatus = new ScheduledTaskService().Inspect();
+            automation.AppendLine($"Scheduled Daily Audit Task ({ScheduledTaskService.DefaultTaskName}):");
+            automation.AppendLine($"  Exists={schedStatus.Exists}, Enabled={schedStatus.Enabled}, NextRun={schedStatus.NextRunDisplay}, LastRun={schedStatus.LastRunDisplay}");
+            automation.AppendLine($"  Arguments={schedStatus.ArgumentsDisplay}");
+            if (!string.IsNullOrWhiteSpace(schedStatus.Error))
+                automation.AppendLine($"  Error={schedStatus.Error}");
+            File.WriteAllText(Path.Combine(stageDir, "automation-status.txt"), automation.ToString(), Encoding.UTF8);
+            included.Add("automation-status.txt");
+
+            var lastCheckPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "MICRON",
+                "IIS-SSL-Manager",
+                "last-check-state.json");
+            if (File.Exists(lastCheckPath))
+            {
+                File.Copy(lastCheckPath, Path.Combine(stageDir, "last-check-state.json"), overwrite: true);
+                included.Add("last-check-state.json");
+            }
+
             var manifest = new StringBuilder();
             manifest.AppendLine($"Product: MICRO-ISS-Manager V{AppInfo.Version}");
             manifest.AppendLine($"Server: {snapshot.MachineName}");

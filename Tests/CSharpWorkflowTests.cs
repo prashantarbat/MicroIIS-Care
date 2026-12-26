@@ -147,16 +147,20 @@ public sealed class CSharpWorkflowTests : IDisposable
         public int ResultCode { get; set; } = 2;
         public bool RebootRequired { get; set; }
         public string Error { get; set; } = "";
-        public IReadOnlyList<WindowsUpdateCandidate> LastInstalled { get; private set; } = Array.Empty<WindowsUpdateCandidate>();
+        public List<WindowsUpdateCandidate> LastInstalled { get; } = [];
 
-        public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates() => Pending;
+        public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates()
+        {
+            LastInstalled.Clear();
+            return Pending;
+        }
 
         public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
             IReadOnlyList<WindowsUpdateCandidate> candidates,
             IProgress<string>? progress)
         {
             progress?.Report("Downloading test update...");
-            LastInstalled = candidates;
+            LastInstalled.AddRange(candidates);
             return (ResultCode, RebootRequired, Error);
         }
     }
@@ -558,6 +562,86 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Contains("MICRO-ISS-Manager (WEB01)", doc.RootElement.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.Equal(1, doc.RootElement.GetProperty("Critical").GetInt32());
         Assert.Equal(2, doc.RootElement.GetProperty("Warnings").GetInt32());
+    }
+
+    [Fact]
+    public async Task WindowsUpdatePatchInstallerCancelsCleanlyBetweenCandidatesAndBuildsCatalogUrl()
+    {
+        Assert.Equal(
+            "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5034123",
+            WindowsUpdatePatchInstaller.BuildCatalogSearchUrl(["KB5034123", "KB5034999"]));
+
+        using var cts = new CancellationTokenSource();
+        var fakeSession = new CancellingFakeUpdateSession(cts);
+        var installer = new WindowsUpdatePatchInstaller(fakeSession, () => true, (_, _, _, _, _) => { });
+
+        var res = await installer.ScanAndInstallAsync(["KB5034123", "KB5034999"], forceAllPendingSecurityUpdates: false, cancellationToken: cts.Token);
+        Assert.True(res.Ok);
+        Assert.Equal(1, res.InstalledCount);
+        Assert.Contains("Cancelled after installing 1 of 2", res.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AppSettingsServiceExportsAndImportsZeroSecretProfileBundle()
+    {
+        Directory.CreateDirectory(_root);
+        var settingsPath = Path.Combine(_root, "settings.json");
+        var acmePath = Path.Combine(_root, "acme-managed.json");
+        var zipPath = Path.Combine(_root, "server-profile.zip");
+
+        AcmeClientService.SaveManagedEntry(new AcmeManagedEntry(
+            "Shop", 1, "*:443:shop.example.com", ["shop.example.com"], @"C:\inetpub\shop",
+            "ops@example.com", false, "AABB1122", DateTimeOffset.UtcNow.AddDays(60), DateTimeOffset.UtcNow), acmePath);
+
+        var source = new AppSettings
+        {
+            RenewalWindowDays = 45,
+            RemoteServers = "WEB01, WEB02",
+            ShowWelcomeOnStartup = false,
+            MinimizeToTrayMonitor = true
+        };
+
+        var exp = AppSettingsService.ExportProfileBundle(zipPath, source, acmePath);
+        Assert.True(exp.Ok, exp.Message);
+        Assert.True(File.Exists(zipPath));
+
+        var importedAcme = Path.Combine(_root, "imported-acme.json");
+        var importer = new AppSettingsService(settingsPath);
+        var imp = importer.ImportProfileBundle(zipPath, importedAcme);
+        Assert.True(imp.Ok, imp.Message);
+        Assert.NotNull(imp.ImportedSettings);
+        Assert.Equal(45, imp.ImportedSettings!.RenewalWindowDays);
+        Assert.False(imp.ImportedSettings.ShowWelcomeOnStartup);
+        Assert.True(imp.ImportedSettings.MinimizeToTrayMonitor);
+        Assert.Equal(1, imp.AcmeCount);
+        Assert.Single(AcmeClientService.LoadManagedEntries(importedAcme));
+    }
+
+    [Fact]
+    public void AcmeClientServiceFindExistingValidMachineCertHandlesMissingDomainSafely()
+    {
+        var hit = AcmeClientService.FindExistingValidMachineCert([$"nonexistent-{Guid.NewGuid():N}.invalid"]);
+        Assert.False(hit.Found);
+    }
+
+    private sealed class CancellingFakeUpdateSession : IWindowsUpdateSession
+    {
+        private readonly CancellationTokenSource _cts;
+        public CancellingFakeUpdateSession(CancellationTokenSource cts) => _cts = cts;
+
+        public IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates() =>
+        [
+            new WindowsUpdateCandidate("IIS Update 1 (KB5034123)", ["5034123"], true, true, new object()),
+            new WindowsUpdateCandidate("IIS Update 2 (KB5034999)", ["5034999"], true, true, new object())
+        ];
+
+        public (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
+            IReadOnlyList<WindowsUpdateCandidate> candidates,
+            IProgress<string>? progress)
+        {
+            _cts.Cancel();
+            return (2, true, "");
+        }
     }
 
     public void Dispose()
