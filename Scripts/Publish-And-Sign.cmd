@@ -56,14 +56,23 @@ if "%THUMBPRINT%"=="" if "%PFX_PATH%"=="" if "%AUTO_CERT%"=="0" (
 )
 
 set "SIGNTOOL="
-for /f "delims=" %%S in ('dir /b /s "%ProgramFiles(x86)%\Windows Kits\10\bin\x64\signtool.exe" 2^>nul') do set "SIGNTOOL=%%S"
-if "%SIGNTOOL%"=="" (
-    for /f "delims=" %%S in ('where signtool.exe 2^>nul') do set "SIGNTOOL=%%S"
+for /f "delims=" %%S in ('where signtool.exe 2^>nul') do (
+    if "!SIGNTOOL!"=="" set "SIGNTOOL=%%S"
+)
+if "%SIGNTOOL%"=="" if exist "%ProgramFiles(x86)%\Windows Kits\10\bin" (
+    for /f "delims=" %%S in ('dir /b /s /o:n "%ProgramFiles(x86)%\Windows Kits\10\bin\signtool.exe" 2^>nul ^| findstr /I /E "\\x64\\signtool.exe"') do set "SIGNTOOL=%%S"
+)
+if "%SIGNTOOL%"=="" if exist "%ProgramFiles(x86)%\Windows Kits\10\bin" (
+    for /f "delims=" %%S in ('dir /b /s /o:n "%ProgramFiles(x86)%\Windows Kits\10\bin\signtool.exe" 2^>nul ^| findstr /I /E "\\x86\\signtool.exe"') do set "SIGNTOOL=%%S"
+)
+if "%SIGNTOOL%"=="" if exist "%ProgramFiles(x86)%\Windows Kits\10\App Certification Kit\signtool.exe" (
+    set "SIGNTOOL=%ProgramFiles(x86)%\Windows Kits\10\App Certification Kit\signtool.exe"
 )
 if "%SIGNTOOL%"=="" (
     echo ERROR: signtool.exe was not found. Install Windows 10/11 SDK Signing Tools.
     exit /b 1
 )
+echo Using signtool: "%SIGNTOOL%"
 
 set "TS_ARGS="
 if not "%TIMESTAMP%"=="" set "TS_ARGS=/tr "%TIMESTAMP%" /td SHA256"
