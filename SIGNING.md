@@ -84,12 +84,21 @@ A production-ready binary reports `Successfully verified`.
 
 ---
 
-## 5. Optional: Lab-Only Self-Signed Certificate Test
+## 5. Internal / Lab Code Signing Setup (No `.pfx` Required, Pure C# + `cmd.exe`)
 
-If you want to test the signing workflow in an isolated lab before receiving an enterprise PKI certificate, create a `.pfx` in **MicroIIS-Care → View → Create Self-Signed Certificate…** (or export one) and sign via:
+If you do not have an enterprise CA Code Signing template or `.pfx` file yet and want an internal/lab Authenticode certificate with a public `.cer` ready for Group Policy (GPO):
 
 ```cmd
-Scripts\Publish-And-Sign.cmd --sign-only --pfx C:\Temp\lab-sign.pfx --no-timestamp
+:: 1. Generate internal Code Signing cert in CurrentUser\My + export public .cer + GPO guide
+Scripts\Setup-InternalCodeSign.cmd --org "Your Organization"
+
+:: Or generate, trust on this lab machine, and sign publish\MicroIIS-Care.exe in one step:
+Scripts\Setup-InternalCodeSign.cmd --org "Your Organization" --trust-local --sign
 ```
 
-> **Note:** Windows marks executables signed with a self-signed certificate as untrusted (`NotTrusted`) until its public `.cer` is imported into `Trusted Root Certification Authorities` and `Trusted Publishers` on target machines. Never ship self-signed binaries to production—use an enterprise CA-issued Code Signing certificate for rollout.
+This creates:
+- A pure C# **Code Signing** certificate (`1.3.6.1.5.5.7.3.3`) in `CurrentUser\My` (no PowerShell, no `.pfx` file needed on disk)
+- `publish\codesign\MicroIIS-Care-CodeSign.cer` (public certificate only — safe to distribute)
+- `publish\codesign\GPO-DEPLOYMENT-INSTRUCTIONS.txt` (exact steps for `Trusted Root Certification Authorities` + `Trusted Publishers`)
+
+> **Note:** On machines where `MicroIIS-Care-CodeSign.cer` has **not** been imported into `Trusted Root Certification Authorities` and `Trusted Publishers` (via GPO or `certutil.exe -addstore`), `signtool.exe verify /pa` will report `NotTrusted`. For public/external distribution, use a publicly trusted Code Signing CA.

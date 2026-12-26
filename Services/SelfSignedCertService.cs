@@ -26,13 +26,41 @@ public sealed record SelfSignedCertResult(
     DateTimeOffset NotAfter,
     string OutputPath);
 
+public sealed record CodeSigningCertOptions(
+    string CommonName,
+    string Organization = "",
+    string KeyAlgorithm = "RSA 3072",
+    int ValidityDays = 730,
+    bool Exportable = false,
+    bool InstallToCurrentUser = true,
+    bool InstallToLocalMachine = false,
+    string? CerOutputPath = null,
+    string? PfxOutputPath = null,
+    SecureString? PfxPassword = null,
+    bool Overwrite = false,
+    string FriendlyName = "MicroIIS-Care Internal Code Signing");
+
+public sealed record CodeSigningCertResult(
+    bool Ok,
+    string Error,
+    string Thumbprint,
+    string Subject,
+    DateTimeOffset NotBefore,
+    DateTimeOffset NotAfter,
+    string CerOutputPath,
+    string PfxOutputPath,
+    bool InstalledToCurrentUser,
+    bool InstalledToLocalMachine);
+
 /// <summary>
-/// Creates SAN-aware IIS Server Authentication self-signed certificates purely in C# using .NET
-/// <see cref="CertificateRequest"/> (replacing PowerShell <c>New-SelfSignedCertificate</c>),
-/// supporting RSA 2048/3072/4096 and ECDSA P-256/P-384.
+/// Creates SAN-aware IIS Server Authentication and Authenticode Code Signing self-signed
+/// certificates purely in C# using .NET <see cref="CertificateRequest"/> (no PowerShell).
 /// </summary>
 public sealed class SelfSignedCertService
 {
+    private const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
+    private const string CodeSigningOid = "1.3.6.1.5.5.7.3.3";
+
     public static readonly IReadOnlyList<string> SupportedAlgorithms =
     [
         "RSA 2048",
@@ -40,6 +68,13 @@ public sealed class SelfSignedCertService
         "RSA 4096",
         "ECDSA P-256",
         "ECDSA P-384"
+    ];
+
+    public static readonly IReadOnlyList<string> SupportedCodeSigningAlgorithms =
+    [
+        "RSA 2048",
+        "RSA 3072",
+        "RSA 4096"
     ];
 
     public static IReadOnlyList<string> ParseSubjectAltNames(string raw) =>
@@ -72,19 +107,7 @@ public sealed class SelfSignedCertService
         }
 
         if (options.InstallToLocalMachine)
-        {
-            var flags = X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet;
-            if (options.Exportable)
-                flags |= X509KeyStorageFlags.Exportable;
-
-            using var persisted = X509CertificateLoader.LoadPkcs12(built.PfxBytes, Reveal(options.PfxPassword), flags);
-            if (!string.IsNullOrWhiteSpace(options.FriendlyName) && OperatingSystem.IsWindows())
-                persisted.FriendlyName = options.FriendlyName.Trim();
-
-            using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
-            store.Open(OpenFlags.ReadWrite);
-            store.Add(persisted);
-        }
+            InstallPfxToStore(built.PfxBytes, options.PfxPassword, StoreLocation.LocalMachine, options.Exportable, options.FriendlyName);
 
         return new SelfSignedCertResult(
             true,
@@ -94,6 +117,52 @@ public sealed class SelfSignedCertService
             built.NotBefore,
             built.NotAfter,
             savedPath);
+    }
+
+    /// <summary>
+    /// Creates an internal/lab Authenticode Code Signing self-signed certificate (EKU 1.3.6.1.5.5.7.3.3)
+    /// and optionally writes a public-only <c>.cer</c> for GPO deployment, saves a <c>.pfx</c>,
+    /// and/or installs it into <c>CurrentUser\My</c> or <c>LocalMachine\My</c>.
+    /// </summary>
+    public CodeSigningCertResult CreateCodeSigning(CodeSigningCertOptions options)
+    {
+        var built = BuildCodeSigning(options);
+        if (!built.Ok)
+            return new CodeSigningCertResult(false, built.Error, "", "", default, default, "", "", false, false);
+
+        var cerPath = "";
+        if (!string.IsNullOrWhiteSpace(options.CerOutputPath))
+        {
+            var err = WriteFileSafely(options.CerOutputPath, built.CerBytes, options.Overwrite, out cerPath);
+            if (err.Length > 0)
+                return new CodeSigningCertResult(false, err, "", "", default, default, "", "", false, false);
+        }
+
+        var pfxPath = "";
+        if (!string.IsNullOrWhiteSpace(options.PfxOutputPath))
+        {
+            var err = WriteFileSafely(options.PfxOutputPath, built.PfxBytes, options.Overwrite, out pfxPath);
+            if (err.Length > 0)
+                return new CodeSigningCertResult(false, err, "", "", default, default, cerPath, "", false, false);
+        }
+
+        if (options.InstallToCurrentUser)
+            InstallPfxToStore(built.PfxBytes, options.PfxPassword, StoreLocation.CurrentUser, options.Exportable, options.FriendlyName);
+
+        if (options.InstallToLocalMachine)
+            InstallPfxToStore(built.PfxBytes, options.PfxPassword, StoreLocation.LocalMachine, options.Exportable, options.FriendlyName);
+
+        return new CodeSigningCertResult(
+            true,
+            "",
+            built.Thumbprint,
+            built.Subject,
+            built.NotBefore,
+            built.NotAfter,
+            cerPath,
+            pfxPath,
+            options.InstallToCurrentUser,
+            options.InstallToLocalMachine);
     }
 
     internal (bool Ok, string Error, byte[] PfxBytes, string Thumbprint, string Subject, DateTimeOffset NotBefore, DateTimeOffset NotAfter) BuildPfx(
@@ -135,7 +204,7 @@ public sealed class SelfSignedCertService
                 sanBuilder.AddDnsName(entry);
         }
 
-        using var cert = CreateSignedCertificate(distinguishedName, options.KeyAlgorithm, sanBuilder, notBefore, notAfter);
+        using var cert = CreateSignedCertificate(distinguishedName, options.KeyAlgorithm, ServerAuthOid, sanBuilder, notBefore, notAfter);
         if (!string.IsNullOrWhiteSpace(options.FriendlyName) && OperatingSystem.IsWindows())
             cert.FriendlyName = options.FriendlyName.Trim();
 
@@ -143,67 +212,157 @@ public sealed class SelfSignedCertService
         return (true, "", pfxBytes, cert.Thumbprint ?? "", cert.Subject, notBefore, notAfter);
     }
 
+    internal (bool Ok, string Error, byte[] CerBytes, byte[] PfxBytes, string Thumbprint, string Subject, DateTimeOffset NotBefore, DateTimeOffset NotAfter) BuildCodeSigning(
+        CodeSigningCertOptions options)
+    {
+        var cn = (options.CommonName ?? "").Trim();
+        if (cn.Length == 0)
+            return FailCodeSign("Enter a Common Name (CN) for the Code Signing certificate.");
+
+        if (options.ValidityDays is < 1 or > 3650)
+            return FailCodeSign("Validity must be between 1 and 3650 days.");
+
+        var hasKeyTarget = options.InstallToCurrentUser
+            || options.InstallToLocalMachine
+            || !string.IsNullOrWhiteSpace(options.PfxOutputPath);
+        if (!hasKeyTarget)
+            return FailCodeSign("Select at least one key destination: install to CurrentUser\\My, LocalMachine\\My, or save a .pfx file.");
+
+        var algo = string.IsNullOrWhiteSpace(options.KeyAlgorithm) ? "RSA 3072" : options.KeyAlgorithm.Trim();
+        if (!SupportedCodeSigningAlgorithms.Contains(algo, StringComparer.OrdinalIgnoreCase))
+            return FailCodeSign($"Code Signing supports {string.Join(", ", SupportedCodeSigningAlgorithms)}.");
+
+        if (!options.Overwrite)
+        {
+            if (!string.IsNullOrWhiteSpace(options.CerOutputPath) && File.Exists(Path.GetFullPath(options.CerOutputPath.Trim())))
+                return FailCodeSign($"The destination file already exists: {Path.GetFullPath(options.CerOutputPath.Trim())}");
+            if (!string.IsNullOrWhiteSpace(options.PfxOutputPath) && File.Exists(Path.GetFullPath(options.PfxOutputPath.Trim())))
+                return FailCodeSign($"The destination file already exists: {Path.GetFullPath(options.PfxOutputPath.Trim())}");
+        }
+
+        var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var notAfter = DateTimeOffset.UtcNow.AddDays(options.ValidityDays);
+        var org = (options.Organization ?? "").Trim();
+        var dnBuilder = new X500DistinguishedNameBuilder();
+        dnBuilder.AddCommonName(cn);
+        if (org.Length > 0)
+            dnBuilder.AddOrganizationName(org);
+        var distinguishedName = dnBuilder.Build();
+
+        using var cert = CreateSignedCertificate(distinguishedName, algo, CodeSigningOid, null, notBefore, notAfter);
+        if (!string.IsNullOrWhiteSpace(options.FriendlyName) && OperatingSystem.IsWindows())
+            cert.FriendlyName = options.FriendlyName.Trim();
+
+        var cerBytes = cert.Export(X509ContentType.Cert);
+        var pfxBytes = cert.Export(X509ContentType.Pfx, Reveal(options.PfxPassword));
+        return (true, "", cerBytes, pfxBytes, cert.Thumbprint ?? "", cert.Subject, notBefore, notAfter);
+    }
+
     private static X509Certificate2 CreateSignedCertificate(
         X500DistinguishedName subject,
         string algorithm,
-        SubjectAlternativeNameBuilder sanBuilder,
+        string ekuOid,
+        SubjectAlternativeNameBuilder? sanBuilder,
         DateTimeOffset notBefore,
         DateTimeOffset notAfter)
     {
-        switch (algorithm)
+        return algorithm.ToUpperInvariant() switch
         {
-            case "RSA 3072":
-                return BuildRsa(subject, 3072, sanBuilder, notBefore, notAfter);
-            case "RSA 4096":
-                return BuildRsa(subject, 4096, sanBuilder, notBefore, notAfter);
-            case "ECDSA P-256":
-                return BuildEcdsa(subject, ECCurve.NamedCurves.nistP256, sanBuilder, notBefore, notAfter);
-            case "ECDSA P-384":
-                return BuildEcdsa(subject, ECCurve.NamedCurves.nistP384, sanBuilder, notBefore, notAfter);
-            default:
-                return BuildRsa(subject, 2048, sanBuilder, notBefore, notAfter);
-        }
+            "RSA 3072" => BuildRsa(subject, 3072, ekuOid, sanBuilder, notBefore, notAfter),
+            "RSA 4096" => BuildRsa(subject, 4096, ekuOid, sanBuilder, notBefore, notAfter),
+            "ECDSA P-256" => BuildEcdsa(subject, ECCurve.NamedCurves.nistP256, ekuOid, sanBuilder, notBefore, notAfter),
+            "ECDSA P-384" => BuildEcdsa(subject, ECCurve.NamedCurves.nistP384, ekuOid, sanBuilder, notBefore, notAfter),
+            _ => BuildRsa(subject, 2048, ekuOid, sanBuilder, notBefore, notAfter)
+        };
     }
 
     private static X509Certificate2 BuildRsa(
         X500DistinguishedName subject,
         int keySize,
-        SubjectAlternativeNameBuilder sanBuilder,
+        string ekuOid,
+        SubjectAlternativeNameBuilder? sanBuilder,
         DateTimeOffset notBefore,
         DateTimeOffset notAfter)
     {
         using var rsa = RSA.Create(keySize);
         var req = new CertificateRequest(subject, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        AddServerExtensions(req, sanBuilder, X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment);
+        var keyUsage = ekuOid == CodeSigningOid
+            ? X509KeyUsageFlags.DigitalSignature
+            : X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment;
+        AddExtensions(req, ekuOid, sanBuilder, keyUsage);
         return req.CreateSelfSigned(notBefore, notAfter);
     }
 
     private static X509Certificate2 BuildEcdsa(
         X500DistinguishedName subject,
         ECCurve curve,
-        SubjectAlternativeNameBuilder sanBuilder,
+        string ekuOid,
+        SubjectAlternativeNameBuilder? sanBuilder,
         DateTimeOffset notBefore,
         DateTimeOffset notAfter)
     {
         using var ecdsa = ECDsa.Create(curve);
         var req = new CertificateRequest(subject, ecdsa, HashAlgorithmName.SHA256);
-        AddServerExtensions(req, sanBuilder, X509KeyUsageFlags.DigitalSignature);
+        AddExtensions(req, ekuOid, sanBuilder, X509KeyUsageFlags.DigitalSignature);
         return req.CreateSelfSigned(notBefore, notAfter);
     }
 
-    private static void AddServerExtensions(
+    private static void AddExtensions(
         CertificateRequest request,
-        SubjectAlternativeNameBuilder sanBuilder,
+        string ekuOid,
+        SubjectAlternativeNameBuilder? sanBuilder,
         X509KeyUsageFlags keyUsage)
     {
         request.CertificateExtensions.Add(
             new X509BasicConstraintsExtension(certificateAuthority: false, hasPathLengthConstraint: false, pathLengthConstraint: 0, critical: true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(keyUsage, critical: true));
         request.CertificateExtensions.Add(
-            new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], critical: false));
-        request.CertificateExtensions.Add(sanBuilder.Build());
+            new X509EnhancedKeyUsageExtension([new Oid(ekuOid)], critical: false));
+        if (sanBuilder is not null)
+            request.CertificateExtensions.Add(sanBuilder.Build());
         request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, critical: false));
     }
+
+    private static void InstallPfxToStore(
+        byte[] pfxBytes,
+        SecureString? password,
+        StoreLocation location,
+        bool exportable,
+        string? friendlyName)
+    {
+        var flags = location == StoreLocation.LocalMachine
+            ? X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet
+            : X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.PersistKeySet;
+        if (exportable)
+            flags |= X509KeyStorageFlags.Exportable;
+
+        using var persisted = X509CertificateLoader.LoadPkcs12(pfxBytes, Reveal(password), flags);
+        if (!string.IsNullOrWhiteSpace(friendlyName) && OperatingSystem.IsWindows())
+            persisted.FriendlyName = friendlyName.Trim();
+
+        using var store = new X509Store(StoreName.My, location);
+        store.Open(OpenFlags.ReadWrite);
+        store.Add(persisted);
+    }
+
+    private static string WriteFileSafely(string rawPath, byte[] data, bool overwrite, out string savedPath)
+    {
+        savedPath = "";
+        var fullPath = Path.GetFullPath(rawPath.Trim());
+        if (!overwrite && File.Exists(fullPath))
+            return $"The destination file already exists: {fullPath}";
+
+        var parent = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrWhiteSpace(parent))
+            Directory.CreateDirectory(parent);
+
+        File.WriteAllBytes(fullPath, data);
+        savedPath = fullPath;
+        return "";
+    }
+
+    private static (bool, string, byte[], byte[], string, string, DateTimeOffset, DateTimeOffset) FailCodeSign(string error) =>
+        (false, error, Array.Empty<byte>(), Array.Empty<byte>(), "", "", default, default);
 
     private static (bool, string, byte[], string, string, DateTimeOffset, DateTimeOffset) FailBuild(string error) =>
         (false, error, Array.Empty<byte>(), "", "", default, default);

@@ -82,6 +82,94 @@ public sealed class CSharpWorkflowTests : IDisposable
     }
 
     [Fact]
+    public void SelfSignedCertServiceBuildsCodeSigningCertificateAndPublicCerWithoutPowerShell()
+    {
+        Directory.CreateDirectory(_root);
+        var service = new SelfSignedCertService();
+        var cerPath = Path.Combine(_root, "internal-codesign.cer");
+        var pfxPath = Path.Combine(_root, "internal-codesign.pfx");
+
+        using var pwd = new SecureString();
+        foreach (var ch in "CodeSign#2026")
+            pwd.AppendChar(ch);
+        pwd.MakeReadOnly();
+
+        var result = service.CreateCodeSigning(new CodeSigningCertOptions(
+            CommonName: "MicroIIS-Care Internal Code Signing",
+            Organization: "Test Org, Inc.",
+            KeyAlgorithm: "RSA 3072",
+            ValidityDays: 730,
+            Exportable: true,
+            InstallToCurrentUser: false,
+            InstallToLocalMachine: false,
+            CerOutputPath: cerPath,
+            PfxOutputPath: pfxPath,
+            PfxPassword: pwd));
+
+        Assert.True(result.Ok, result.Error);
+        Assert.NotEmpty(result.Thumbprint);
+        Assert.True(File.Exists(cerPath));
+        Assert.True(File.Exists(pfxPath));
+
+        using (var publicCert = X509CertificateLoader.LoadCertificateFromFile(cerPath))
+        {
+            Assert.False(publicCert.HasPrivateKey);
+            Assert.Equal(result.Thumbprint, publicCert.Thumbprint);
+            Assert.Contains("Test Org", publicCert.Subject, StringComparison.OrdinalIgnoreCase);
+
+            var eku = Assert.Single(publicCert.Extensions.OfType<X509EnhancedKeyUsageExtension>());
+            var oids = eku.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Select(o => o.Value).ToList();
+            Assert.Contains("1.3.6.1.5.5.7.3.3", oids);
+            Assert.DoesNotContain("1.3.6.1.5.5.7.3.1", oids);
+
+            var ku = Assert.Single(publicCert.Extensions.OfType<X509KeyUsageExtension>());
+            Assert.Equal(X509KeyUsageFlags.DigitalSignature, ku.KeyUsages);
+        }
+
+        using (var pfxCert = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, "CodeSign#2026", X509KeyStorageFlags.EphemeralKeySet))
+        {
+            Assert.True(pfxCert.HasPrivateKey);
+            Assert.Equal(result.Thumbprint, pfxCert.Thumbprint);
+        }
+
+        // Refuses ECDSA for Authenticode Code Signing and refuses silent overwrite.
+        var badAlgo = service.CreateCodeSigning(new CodeSigningCertOptions(
+            "Test Signer", "", "ECDSA P-256", 365, false, false, false, Path.Combine(_root, "ec.cer"), Path.Combine(_root, "ec.pfx")));
+        Assert.False(badAlgo.Ok);
+
+        var overwrite = service.CreateCodeSigning(new CodeSigningCertOptions(
+            "Test Signer", "", "RSA 2048", 365, false, false, false, cerPath, Path.Combine(_root, "other.pfx")));
+        Assert.False(overwrite.Ok);
+        Assert.Contains("already exists", overwrite.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void CliCreateCodeSigningCertWritesCerAndPfxCleanly()
+    {
+        Directory.CreateDirectory(_root);
+        var cerPath = Path.Combine(_root, "cli-codesign.cer");
+        var pfxPath = Path.Combine(_root, "cli-codesign.pfx");
+
+        var code = CliAuditRunner.Run(
+        [
+            "--create-codesign-cert",
+            "--cn", "CLI Lab Signer",
+            "--org", "Akola Lab",
+            "--algo", "RSA 2048",
+            "--days", "365",
+            "--cer", cerPath,
+            "--pfx", pfxPath,
+            "--pfx-pass", "CliPass#1",
+            "--no-install",
+            "--json"
+        ]);
+
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(cerPath));
+        Assert.True(File.Exists(pfxPath));
+    }
+
+    [Fact]
     public void ReportExportBuildsEscapedCisChecklistCsvAndDiagnosticsZipBundle()
     {
         Directory.CreateDirectory(_root);

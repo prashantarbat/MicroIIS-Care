@@ -21,6 +21,7 @@ public static class CliAuditRunner
         args.Any(a => a.Equals("--audit", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--renew-handoff", StringComparison.OrdinalIgnoreCase) ||
+                      a.Equals("--create-codesign-cert", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--lab-reset", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("--help", StringComparison.OrdinalIgnoreCase) ||
                       a.Equals("-h", StringComparison.OrdinalIgnoreCase));
@@ -34,6 +35,9 @@ public static class CliAuditRunner
             PrintUsage();
             return 0;
         }
+
+        if (args.Any(a => a.Equals("--create-codesign-cert", StringComparison.OrdinalIgnoreCase)))
+            return RunCreateCodeSignCert(args);
 
         if (args.Any(a => a.Equals("--lab-reset", StringComparison.OrdinalIgnoreCase)))
             return RunLabReset();
@@ -613,6 +617,7 @@ public static class CliAuditRunner
               --audit           Run headless IIS/SSL audit without launching GUI.
               --renew-acme           Auto-renew managed Let's Encrypt certs inside renewal window.
               --renew-handoff        Auto-install verified vendor .pfx drops from Handoff folder (uses DPAPI vault password if set).
+              --create-codesign-cert Create a self-signed internal/lab Code Signing certificate in C# (--cn, --org, --days, --cer, --pfx).
               --lab-reset            Remove MicronLab-* IIS sites, pools, and temp folders cleanly.
               --tls                  Probe live TLS (SNI) certificate on every HTTPS binding.
               --tls-audit            Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
@@ -632,6 +637,75 @@ public static class CliAuditRunner
               2  Critical findings detected (or warnings/due renewals with --fail-on-warn)
               3  Discovery/runtime error (such as missing Administrator permissions)
             """);
+    }
+
+    private static int RunCreateCodeSignCert(string[] args)
+    {
+        var cn = GetFlagValue(args, "--cn") ?? "MicroIIS-Care Internal Code Signing";
+        var org = GetFlagValue(args, "--org") ?? "";
+        var algo = GetFlagValue(args, "--algo") ?? "RSA 3072";
+        var days = int.TryParse(GetFlagValue(args, "--days"), out var parsedDays) ? parsedDays : 730;
+        var cerPath = GetFlagValue(args, "--cer");
+        var pfxPath = GetFlagValue(args, "--pfx");
+        var pfxPassRaw = GetFlagValue(args, "--pfx-pass");
+        var noInstall = args.Any(a => a.Equals("--no-install", StringComparison.OrdinalIgnoreCase));
+        var installMachine = args.Any(a => a.Equals("--machine", StringComparison.OrdinalIgnoreCase));
+        var exportable = args.Any(a => a.Equals("--exportable", StringComparison.OrdinalIgnoreCase));
+        var overwrite = args.Any(a => a.Equals("--overwrite", StringComparison.OrdinalIgnoreCase));
+        var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
+
+        System.Security.SecureString? pwd = null;
+        if (!string.IsNullOrEmpty(pfxPassRaw))
+        {
+            pwd = new System.Security.SecureString();
+            foreach (var ch in pfxPassRaw)
+                pwd.AppendChar(ch);
+            pwd.MakeReadOnly();
+        }
+
+        try
+        {
+            var service = new SelfSignedCertService();
+            var result = service.CreateCodeSigning(new CodeSigningCertOptions(
+                CommonName: cn,
+                Organization: org,
+                KeyAlgorithm: algo,
+                ValidityDays: days,
+                Exportable: exportable,
+                InstallToCurrentUser: !noInstall && !installMachine,
+                InstallToLocalMachine: installMachine,
+                CerOutputPath: cerPath,
+                PfxOutputPath: pfxPath,
+                PfxPassword: pwd,
+                Overwrite: overwrite));
+
+            if (jsonStdout)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(result, JsonIndented));
+            }
+            else if (result.Ok)
+            {
+                Console.WriteLine("OK=1");
+                Console.WriteLine($"THUMBPRINT={result.Thumbprint}");
+                Console.WriteLine($"SUBJECT={result.Subject}");
+                Console.WriteLine($"NOT_BEFORE={result.NotBefore:yyyy-MM-dd}");
+                Console.WriteLine($"NOT_AFTER={result.NotAfter:yyyy-MM-dd}");
+                if (result.CerOutputPath.Length > 0)
+                    Console.WriteLine($"CER_PATH={result.CerOutputPath}");
+                if (result.PfxOutputPath.Length > 0)
+                    Console.WriteLine($"PFX_PATH={result.PfxOutputPath}");
+            }
+            else
+            {
+                Console.Error.WriteLine($"ERROR: {result.Error}");
+            }
+
+            return result.Ok ? 0 : 1;
+        }
+        finally
+        {
+            pwd?.Dispose();
+        }
     }
 
     private static int RunLabReset()
