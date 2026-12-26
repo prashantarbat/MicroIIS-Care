@@ -114,6 +114,8 @@ public sealed class IisPatchCheckDialog : Form
         installMenu.Items.Add("Force Install ALL Pending Windows Security Updates", null, async (_, _) => await RunPatchInstallAsync(forceAllSecurity: true));
         installMenu.Items.Add(new ToolStripSeparator());
         installMenu.Items.Add("Install Offline Update File (.msu)…", null, async (_, _) => await InstallOfflineMsuAsync());
+        installMenu.Items.Add("Scan & Install Matching .msu Folder (Air-Gapped)…", null, async (_, _) => await InstallMsuFolderAsync());
+        installMenu.Items.Add("View Recent Windows Update History…", null, (_, _) => ShowUpdateHistory());
         installMenu.Items.Add("Open Microsoft Update Catalog for Missing KBs…", null, (_, _) => OpenUpdateCatalog());
         installMenu.Items.Add(new ToolStripSeparator());
         installMenu.Items.Add("Export Offline Feed (.json) for Air-Gapped Servers…", null, (_, _) => ExportOfflineFeed());
@@ -328,6 +330,94 @@ public sealed class IisPatchCheckDialog : Form
             _installing = false;
             if (!IsDisposed) SetBusy(false);
         }
+    }
+
+    private async Task InstallMsuFolderAsync()
+    {
+        if (_checking || _installing) return;
+
+        using var fbd = new FolderBrowserDialog
+        {
+            Description = "Choose a local or shared folder containing downloaded Windows Update (.msu) packages"
+        };
+        if (fbd.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        var targetKbs = WindowsUpdatePatchInstaller.ExtractTargetKbs(_result);
+        var files = WindowsUpdatePatchInstaller.FindMatchingMsuFiles(fbd.SelectedPath, targetKbs, fallbackToAllIfNoKbMatch: true);
+        if (files.Count == 0)
+        {
+            MessageBox.Show(this, $"No .msu files were found in:\n{fbd.SelectedPath}", "No .msu files found", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var previewList = string.Join(Environment.NewLine, files.Take(10).Select(f => "• " + Path.GetFileName(f)));
+        if (files.Count > 10)
+            previewList += $"{Environment.NewLine}… (+{files.Count - 10} more)";
+
+        if (MessageBox.Show(
+                this,
+                $"Install {files.Count} offline .msu package(s) from:\n{fbd.SelectedPath}\n\n{previewList}\n\nMICRO runs wusa.exe /quiet /norestart sequentially for each file.",
+                "Batch install .msu folder",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        _installing = true;
+        _installCts?.Dispose();
+        _installCts = new CancellationTokenSource();
+        SetBusy(true);
+        var progress = new Progress<string>(msg => { if (!IsDisposed) _source.Text = msg; });
+
+        try
+        {
+            var outcome = await _installer.InstallMsuBatchAsync(files, progress, _installCts.Token);
+            if (IsDisposed) return;
+
+            _result = _service.Check();
+            ShowResult();
+            MessageBox.Show(this, outcome.Summary, outcome.Ok ? "Batch .msu install finished" : "Batch .msu install had issues",
+                MessageBoxButtons.OK, outcome.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+
+            if (outcome.NeedsRestart)
+                PromptRestartAfterPatch();
+        }
+        finally
+        {
+            _installing = false;
+            if (!IsDisposed) SetBusy(false);
+        }
+    }
+
+    private void ShowUpdateHistory()
+    {
+        var entries = _installer.GetUpdateHistory(30);
+        var sb = new StringBuilder();
+        sb.AppendLine($"Recent Windows Update History on {Environment.MachineName} ({entries.Count} entries):");
+        sb.AppendLine();
+        if (entries.Count == 0)
+        {
+            sb.AppendLine("No Windows Update history entries were returned.");
+        }
+        else
+        {
+            foreach (var e in entries)
+            {
+                sb.AppendLine($"[{e.DateLocal:yyyy-MM-dd HH:mm}] {e.Operation} — {e.Result} ({e.HResultHex})");
+                sb.AppendLine($"  {e.Title}");
+                if (!string.IsNullOrWhiteSpace(e.SupportUrl))
+                    sb.AppendLine($"  {e.SupportUrl}");
+            }
+        }
+
+        using var dlg = new TextReportDialog(
+            "Windows Update Install History",
+            $"Recent Windows Update History on {Environment.MachineName} ({entries.Count} entries)",
+            sb.ToString());
+        dlg.ShowDialog(this);
     }
 
     private void PromptRestartAfterPatch()

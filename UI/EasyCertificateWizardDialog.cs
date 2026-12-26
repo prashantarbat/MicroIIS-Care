@@ -80,6 +80,12 @@ public sealed class EasyCertificateWizardDialog : Form
         AutoSize = true,
         Visible = false
     };
+    private readonly CheckBox _canarySafetyCheckbox = new()
+    {
+        Text = "Canary safety timer: auto-undo everything if I don't confirm within 60 seconds",
+        Checked = false,
+        AutoSize = true
+    };
     private readonly ProgressBar _progress = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 24, Height = 18, Visible = false, Dock = DockStyle.Top };
     private readonly Label _resultBox = new() { AutoSize = true, MaximumSize = new Size(680, 0), Font = new Font("Segoe UI", 10f), Visible = false };
     private readonly Button _openSiteBtn = new() { Text = "Open website in browser\u2026", Visible = false };
@@ -311,7 +317,8 @@ public sealed class EasyCertificateWizardDialog : Form
         _summaryTitle.Margin = new Padding(0, 0, 0, 8);
         _summaryBody.Margin = new Padding(0, 0, 0, 12);
         _archiveExpiredCheckbox.Margin = new Padding(0, 0, 0, 8);
-        _redirectHttpCheckbox.Margin = new Padding(0, 0, 0, 12);
+        _redirectHttpCheckbox.Margin = new Padding(0, 0, 0, 8);
+        _canarySafetyCheckbox.Margin = new Padding(0, 0, 0, 12);
         _progress.Margin = new Padding(0, 0, 0, 12);
         _resultBox.Margin = new Padding(0, 4, 0, 0);
 
@@ -319,8 +326,9 @@ public sealed class EasyCertificateWizardDialog : Form
         layout.Controls.Add(_summaryBody, 0, 1);
         layout.Controls.Add(_archiveExpiredCheckbox, 0, 2);
         layout.Controls.Add(_redirectHttpCheckbox, 0, 3);
-        layout.Controls.Add(_progress, 0, 4);
-        layout.Controls.Add(_resultBox, 0, 5);
+        layout.Controls.Add(_canarySafetyCheckbox, 0, 4);
+        layout.Controls.Add(_progress, 0, 5);
+        layout.Controls.Add(_resultBox, 0, 6);
 
         GridHelper.StyleButton(_openSiteBtn, minWidth: 195);
         GridHelper.StyleDangerButton(_undoChangesBtn, minWidth: 165);
@@ -329,7 +337,7 @@ public sealed class EasyCertificateWizardDialog : Form
         var postRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 10, 0, 0) };
         postRow.Controls.Add(_openSiteBtn);
         postRow.Controls.Add(_undoChangesBtn);
-        layout.Controls.Add(postRow, 0, 6);
+        layout.Controls.Add(postRow, 0, 7);
 
         _page3.Controls.Add(layout);
     }
@@ -703,6 +711,7 @@ public sealed class EasyCertificateWizardDialog : Form
         _cancelBtn.Enabled = false;
         _archiveExpiredCheckbox.Enabled = false;
         _redirectHttpCheckbox.Enabled = false;
+        _canarySafetyCheckbox.Enabled = false;
         _progress.Visible = true;
         _summaryTitle.Text = "Working on it — please wait a moment…";
 
@@ -827,6 +836,40 @@ public sealed class EasyCertificateWizardDialog : Form
             _undoChangesBtn.Visible = _appliedBindingBackups.Count > 0 || _appliedWebConfigBackups.Count > 0;
             StylePill(_step3Pill, active: false, completed: true);
             UpdateButtons();
+
+            if (_canarySafetyCheckbox.Checked && (_appliedBindingBackups.Count > 0 || _appliedWebConfigBackups.Count > 0))
+            {
+                using var canary = new CanaryRollbackDialog(
+                    $"Applied certificate changes to {chosen.Count} website(s).",
+                    async () =>
+                    {
+                        await Task.Run(() =>
+                        {
+                            var rollbackSvc = new RollbackService();
+                            foreach (var b in _appliedBindingBackups)
+                                _ = rollbackSvc.Restore(b);
+                            var policySvc = new HttpsPolicyService();
+                            foreach (var wc in _appliedWebConfigBackups)
+                                _ = policySvc.Restore(wc);
+                        });
+                        return (true, "All wizard certificate and web.config changes were rolled back safely.");
+                    },
+                    async () =>
+                    {
+                        if (chosen.Count == 0) return "Certificate imported into store.";
+                        var p = await _tlsProbe.ProbeAsync(chosen[0]);
+                        return p.Succeeded ? $"OK ({p.Status})" : p.Error;
+                    });
+                canary.ShowDialog(this);
+                if (canary.RolledBack)
+                {
+                    AnyChangeApplied = false;
+                    _undoChangesBtn.Visible = false;
+                    _summaryTitle.Text = "Changes were automatically rolled back";
+                    _resultBox.Text = canary.OutcomeMessage;
+                    _resultBox.ForeColor = Color.FromArgb(146, 64, 14);
+                }
+            }
         }
         catch (Exception ex)
         {

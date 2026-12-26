@@ -152,7 +152,21 @@ public sealed class CertificateDetailsDialog : Form
             MessageBox.Show(this, msg, ok ? "Intermediate CA installed" : "Import failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         };
 
-        var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn, repairCaBtn);
+        var repairKeyAclBtn = new Button
+        {
+            Text = "Grant IIS Key Read Access…",
+            Visible = details.PrivateKeyNeedsIisReadRepair
+        };
+        GridHelper.StylePrimaryButton(repairKeyAclBtn, minWidth: 210);
+        repairKeyAclBtn.Click += (_, _) =>
+        {
+            var (ok, msg) = PrivateKeyAclService.GrantIisReadAccessByThumbprint(details.Thumbprint);
+            MessageBox.Show(this, msg, ok ? "Private key permission updated" : "Permission update failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            if (ok)
+                repairKeyAclBtn.Enabled = false;
+        };
+
+        var bar = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, close, copy, revocationBtn, repairCaBtn, repairKeyAclBtn);
 
         Controls.Add(box);
         Controls.Add(toggleBar);
@@ -193,6 +207,8 @@ public sealed class CertificateDetailsDialog : Form
         sb.AppendLine($"Signature Algorithm: {d.SignatureAlgorithm}");
         sb.AppendLine($"Public Key:          {d.PublicKeyInfo}");
         sb.AppendLine($"Private Key:         {d.HasPrivateKey}");
+        if (!string.IsNullOrWhiteSpace(d.PrivateKeyAclSummary))
+            sb.AppendLine($"Private Key ACL:     {d.PrivateKeyAclSummary}");
         sb.AppendLine($"Key Usage:           {d.KeyUsage}");
         sb.AppendLine($"Enhanced Key Usage:  {d.EnhancedKeyUsage}");
         sb.AppendLine($"Offline Chain:       {d.ChainSummary}");

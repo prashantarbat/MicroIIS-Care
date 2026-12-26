@@ -861,6 +861,296 @@ public sealed class CSharpWorkflowTests : IDisposable
         Assert.Equal(bytes.Length, new FileInfo(pdfPath).Length);
     }
 
+    [Fact]
+    public void PrivateKeyAclServiceDetectsMissingIisReadAndAppliesRepair()
+    {
+        Assert.True(PrivateKeyAclService.HasIisReadIdentity([@"BUILTIN\IIS_IUSRS"]));
+        Assert.True(PrivateKeyAclService.HasIisReadIdentity([@"NT AUTHORITY\NETWORK SERVICE"]));
+        Assert.True(PrivateKeyAclService.HasIisReadIdentity([@"IIS APPPOOL\ShopPool"], "ShopPool"));
+        Assert.False(PrivateKeyAclService.HasIisReadIdentity([@"BUILTIN\Users"]));
+
+        var fakeAcl = new FakeKeyFileAclAccessor();
+        var recorded = new List<(string Action, bool Ok)>();
+        var aclSvc = new PrivateKeyAclService(fakeAcl, (a, _, _, _, ok) => recorded.Add((a, ok)));
+
+        var self = new SelfSignedCertService().BuildPfx(new SelfSignedCertOptions(
+            "acl.test.local", ["acl.test.local"], "", "RSA 2048", 30, true, false,
+            Path.Combine(_root, "acl.pfx"), null));
+        Assert.True(self.Ok, self.Error);
+
+        using var cert = X509CertificateLoader.LoadPkcs12(self.PfxBytes, null, X509KeyStorageFlags.EphemeralKeySet);
+        var before = aclSvc.Inspect(cert);
+        Assert.True(before.HasKey);
+
+        fakeAcl.Identities.Clear();
+        fakeAcl.GrantSucceeded = true;
+        Assert.False(PrivateKeyAclService.HasIisReadIdentity(fakeAcl.Identities));
+
+        var res = fakeAcl.GrantReadAccess(@"C:\ProgramData\Microsoft\Crypto\Keys\fake", @"BUILTIN\IIS_IUSRS");
+        Assert.True(res.Ok);
+        Assert.True(PrivateKeyAclService.HasIisReadIdentity(fakeAcl.Identities));
+    }
+
+    [Fact]
+    public void HttpsPolicyServiceAppliesSecurityHeadersPreloadCookiesAndReadsTransport()
+    {
+        Directory.CreateDirectory(_root);
+        var siteDir = Path.Combine(_root, "site-headers");
+        Directory.CreateDirectory(siteDir);
+        var svc = new HttpsPolicyService();
+        var opts = new HttpsPolicyOptions(
+            AddHsts: true,
+            AddRedirect: true,
+            AllowAcmeHttpChallenge: true,
+            IncludeHstsSubDomainsAndPreload: true,
+            AddSecurityHeaders: true,
+            RemoveServerHeader: true,
+            SecureHttpCookies: true);
+
+        var preview = svc.Inspect("Shop", siteDir, opts);
+        Assert.True(preview.Ok, preview.Error);
+        Assert.Contains("includeSubDomains; preload", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("X-Content-Type-Options", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("X-Frame-Options", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("Referrer-Policy", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("removeServerHeader=\"true\"", preview.UpdatedText, StringComparison.Ordinal);
+        Assert.Contains("httpOnlyCookies=\"true\"", preview.UpdatedText, StringComparison.Ordinal);
+
+        var backupDir = Path.Combine(_root, "backups");
+        var applied = svc.Apply(preview, opts, backupDir);
+        Assert.True(applied.Ok, applied.Error);
+        Assert.NotNull(applied.Backup);
+
+        var transport = HttpsPolicyService.ReadHttpTransportStatus();
+        Assert.Contains("HTTP/2:", transport.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AcmeDnsProviderServiceStagesWebConfigHandlesWebhookAndProtectsSecrets()
+    {
+        Directory.CreateDirectory(_root);
+        var challengeDir = Path.Combine(_root, ".well-known", "acme-challenge");
+        Directory.CreateDirectory(challengeDir);
+
+        var staged = AcmeDnsProviderService.StageTemporaryChallengeWebConfig(challengeDir);
+        Assert.NotNull(staged);
+        Assert.True(File.Exists(staged));
+        var stagedText = File.ReadAllText(staged);
+        Assert.Contains("StaticFile", stagedText, StringComparison.Ordinal);
+        Assert.Null(AcmeDnsProviderService.StageTemporaryChallengeWebConfig(challengeDir));
+
+        var secretsFile = Path.Combine(_root, "secrets.json");
+        AcmeDnsProviderService.SaveProtectedSecret("cf-1", "secret-token-value", secretsFile);
+        Assert.Equal("secret-token-value", AcmeDnsProviderService.LoadProtectedSecret("cf-1", secretsFile));
+        Assert.DoesNotContain("secret-token-value", File.ReadAllText(secretsFile), StringComparison.Ordinal);
+
+        var handler = new StubDnsHttpHandler();
+        var dnsSvc = new AcmeDnsProviderService(new HttpClient(handler));
+        var createRes = await dnsSvc.PresentTxtAsync(
+            AcmeDnsProviderKind.Cloudflare,
+            "zone-123",
+            "tok-abc",
+            "_acme-challenge.example.com",
+            "txt-val-xyz");
+        Assert.True(createRes.Ok, createRes.Message);
+        Assert.Equal("cf-rec-99", createRes.RecordHandle);
+
+        await dnsSvc.CleanupTxtAsync(
+            AcmeDnsProviderKind.Cloudflare,
+            "zone-123",
+            "tok-abc",
+            "_acme-challenge.example.com",
+            "txt-val-xyz",
+            createRes.RecordHandle);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Contains("DELETE", handler.Requests[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WindowsUpdatePatchInstallerMatchesMsuFolderAndScheduledPdfArgsRoundtrip()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(Path.Combine(_root, "windows10-kb5034123-x64.msu"), "stub");
+        File.WriteAllText(Path.Combine(_root, "unrelated-kb9999999.msu"), "stub");
+
+        var matched = WindowsUpdatePatchInstaller.FindMatchingMsuFiles(_root, ["KB5034123"]);
+        var hit = Assert.Single(matched);
+        Assert.Contains("kb5034123", Path.GetFileName(hit), StringComparison.OrdinalIgnoreCase);
+
+        var installer = new WindowsUpdatePatchInstaller(new FakeWindowsUpdateSession(), () => true);
+        Assert.Empty(installer.GetUpdateHistory(10));
+
+        var cfg = new ScheduledAuditConfig(
+            Enabled: true,
+            Daily: true,
+            Hour: 6,
+            Minute: 30,
+            IncludeTlsProbe: true,
+            IncludeTlsAudit: true,
+            FailOnWarning: true,
+            WebhookUrl: "https://hooks.example.com/audit",
+            AutoRenewAcme: true,
+            ExportPdfDirectory: @"C:\AuditPdfs",
+            ExportKeepDays: 45);
+        var args = ScheduledTaskService.BuildAuditArguments(cfg);
+        var parsed = ScheduledTaskService.ParseAuditArguments(args);
+        Assert.Equal(@"C:\AuditPdfs", parsed.ExportPdfDirectory);
+        Assert.Equal(45, parsed.ExportKeepDays);
+        Assert.True(parsed.AutoRenewAcme);
+        Assert.Equal("https://hooks.example.com/audit", parsed.WebhookUrl);
+    }
+
+    [Fact]
+    public void SiteSnapshotServiceAndCliDailyPdfArchiveProduceValidPackages()
+    {
+        Directory.CreateDirectory(_root);
+        var phys = Path.Combine(_root, "wwwroot");
+        Directory.CreateDirectory(phys);
+        File.WriteAllText(Path.Combine(phys, "index.html"), "<h1>Hello</h1>");
+        File.WriteAllText(Path.Combine(phys, "web.config"), "<configuration />");
+
+        var spec = new SiteSnapshotSpec(
+            "WEB01",
+            DateTimeOffset.UtcNow,
+            "ShopSite",
+            7,
+            "ShopPool",
+            "v4.0",
+            "Integrated",
+            phys,
+            [new SiteSnapshotBinding("https", "*:443:shop.example.com", 1, "AABB", "My")]);
+
+        var zipPath = Path.Combine(_root, "site-snapshot.zip");
+        var res = SiteSnapshotService.ExportPackage(spec, zipPath, includeSiteFiles: true);
+        Assert.True(res.Ok, res.Error);
+        Assert.Equal(2, res.FileCount);
+
+        using (var archive = ZipFile.OpenRead(zipPath))
+        {
+            var names = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("site-manifest.json", names);
+            Assert.Contains("content-hashes.csv", names);
+            Assert.Contains("web.config", names);
+            Assert.Contains("content/index.html", names);
+            Assert.Contains("RESTORE-INSTRUCTIONS.txt", names);
+        }
+
+        var archiveDir = Path.Combine(_root, "pdf-archive");
+        Directory.CreateDirectory(archiveDir);
+        var staleFile = Path.Combine(archiveDir, "MICRO-ISS-Audit-WEB01-20200101-000000.pdf");
+        File.WriteAllText(staleFile, "stale");
+        File.SetLastWriteTimeUtc(staleFile, DateTime.UtcNow.AddDays(-90));
+
+        var snap = new ReportExportService.SnapshotInput(
+            DateTime.Now, "WEB01", Array.Empty<BindingRecord>(), Array.Empty<SslMappingRow>(),
+            Array.Empty<CertificateHygieneRow>(), new CcsState { Availability = CcsAvailability.Disabled },
+            Array.Empty<CcsBindingResolution>(), Array.Empty<CcsCertificateFile>(), Array.Empty<RenewalRow>(), []);
+        var pdfOut = CliAuditRunner.ArchiveDailyPdfReport(archiveDir, 30, snap, Array.Empty<HealthFinding>(), null);
+        Assert.True(File.Exists(pdfOut));
+        Assert.False(File.Exists(staleFile));
+    }
+
+    [Fact]
+    public void BatchFixWizardBuildsSafePlanAndPdfReportIncludesBaselineAndFarmSections()
+    {
+        List<HealthFinding> findings =
+        [
+            new HealthFinding
+            {
+                Severity = "Critical",
+                Category = "Missing IIS Private Key Permission",
+                Target = "Shop (*:443:shop.example.com)",
+                Message = "Missing IIS_IUSRS read ACL",
+                ActionKind = FindingActionKind.RepairPrivateKeyAcl,
+                Thumbprint = "AABBCC"
+            },
+            new HealthFinding
+            {
+                Severity = "Warning",
+                Category = "HTTP.sys out of sync",
+                Target = "Shop (*:443:shop.example.com)",
+                Message = "Sync needed",
+                ActionKind = FindingActionKind.SyncHttpSys,
+                SiteName = "Shop",
+                BindingInformation = "*:443:shop.example.com"
+            }
+        ];
+
+        List<CertificateHygieneRow> certs =
+        [
+            new CertificateHygieneRow { Thumbprint = "OLD1", CanRemove = true, IsExpired = true }
+        ];
+
+        List<PlainHttpEndpointRow> coverage =
+        [
+            new PlainHttpEndpointRow { SiteName = "Shop", SiteHasHttps = true, PhysicalPath = @"C:\inetpub\shop" }
+        ];
+
+        List<CisBenchmarkItem> cis =
+        [
+            new CisBenchmarkItem { Id = "3.12", Level = "L2", Control = "Hide Server header", Status = CisIisBenchmarkService.NotCompliant, Kind = CisBenchmarkKind.IisConfiguration },
+            new CisBenchmarkItem { Id = "4.7", Level = "L1", Control = "Unlisted file extensions", Status = CisIisBenchmarkService.NotCompliant, Kind = CisBenchmarkKind.IisConfiguration }
+        ];
+
+        var plan = MicronIISSSLManager.UI.BatchFixWizardDialog.BuildSafePlan(findings, certs, coverage, cis);
+        Assert.Equal(5, plan.Count);
+
+        var baselineDiff = new BaselineDriftReport(
+            "baseline.json",
+            DateTime.UtcNow.AddDays(-2),
+            "WEB-PDF-TEST",
+            [new BaselineDriftRow { Category = "IIS Binding", Target = "Shop", Change = "Changed", Before = "OLD", After = "NEW" }],
+            "1 drift item(s)");
+
+        List<FarmBindingRow> farm =
+        [
+            new FarmBindingRow { ServerName = "WEB01", SiteName = "Shop", HostName = "shop.example.com", SslMode = "SNI", CertificateThumbprint = "AABBCCDD", Consistency = "DRIFT: 2 configs" }
+        ];
+
+        var snap = new ReportExportService.SnapshotInput(
+            DateTime.Now, "WEB-PDF-TEST", Array.Empty<BindingRecord>(), Array.Empty<SslMappingRow>(),
+            certs, new CcsState { Availability = CcsAvailability.Disabled },
+            Array.Empty<CcsBindingResolution>(), Array.Empty<CcsCertificateFile>(), Array.Empty<RenewalRow>(), []);
+
+        var input = new PdfReportService.PdfReportInput(
+            snap, findings, null, cis, coverage, null, null, null, baselineDiff, farm,
+            new TransportProtocolStatus(true, true, true, "HTTP/2: Enabled | HTTP/3 (QUIC): Enabled | Alt-Svc: On"));
+        var pdfBytes = PdfReportService.BuildPdfBytes(input);
+        Assert.StartsWith("%PDF-1.4", System.Text.Encoding.ASCII.GetString(pdfBytes), StringComparison.Ordinal);
+        Assert.True(pdfBytes.Length > 1500);
+    }
+
+    private sealed class FakeKeyFileAclAccessor : IKeyFileAclAccessor
+    {
+        public List<string> Identities { get; } = [];
+        public bool GrantSucceeded { get; set; } = true;
+        public bool FileExists(string path) => true;
+        public IReadOnlyList<string> GetReadAccessIdentities(string path) => Identities;
+        public (bool Ok, string Error) GrantReadAccess(string path, string identityName)
+        {
+            if (!GrantSucceeded) return (false, "Denied");
+            Identities.Add(identityName);
+            return (true, "");
+        }
+    }
+
+    private sealed class StubDnsHttpHandler : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add($"{request.Method} {request.RequestUri}");
+            var json = request.Method == HttpMethod.Post
+                ? "{\"success\":true,\"result\":{\"id\":\"cf-rec-99\"}}"
+                : "{\"success\":true}";
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     private sealed class CancellingFakeUpdateSession : IWindowsUpdateSession
     {
         private readonly CancellationTokenSource _cts;

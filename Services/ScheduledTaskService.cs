@@ -12,7 +12,9 @@ public sealed record ScheduledAuditConfig(
     bool IncludeTlsAudit,
     bool FailOnWarning,
     string WebhookUrl,
-    bool AutoRenewAcme = false);
+    bool AutoRenewAcme = false,
+    string ExportPdfDirectory = "",
+    int ExportKeepDays = 30);
 
 public sealed record ScheduledAuditStatus(
     bool Exists,
@@ -64,13 +66,21 @@ public sealed class ScheduledTaskService
             args.Add("--webhook");
             args.Add($"\"{trimmed}\"");
         }
+        if (!string.IsNullOrWhiteSpace(config.ExportPdfDirectory))
+        {
+            var trimmedDir = config.ExportPdfDirectory.Trim().Replace("\"", "");
+            args.Add("--export-dir");
+            args.Add($"\"{trimmedDir}\"");
+            args.Add("--export-keep");
+            args.Add(Math.Clamp(config.ExportKeepDays, 1, 3650).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
         return string.Join(" ", args);
     }
 
-    public static (bool IncludeTlsProbe, bool IncludeTlsAudit, bool AutoRenewAcme, bool FailOnWarning, string WebhookUrl) ParseAuditArguments(string arguments)
+    public static (bool IncludeTlsProbe, bool IncludeTlsAudit, bool AutoRenewAcme, bool FailOnWarning, string WebhookUrl, string ExportPdfDirectory, int ExportKeepDays) ParseAuditArguments(string arguments)
     {
         if (string.IsNullOrWhiteSpace(arguments))
-            return (true, false, false, true, "");
+            return (true, false, false, true, "", "", 30);
 
         var tokens = new List<string>();
         var current = new System.Text.StringBuilder();
@@ -101,16 +111,19 @@ public sealed class ScheduledTaskService
         var renewAcme = tokens.Any(t => t.Equals("--renew-acme", StringComparison.OrdinalIgnoreCase));
         var failOnWarn = tokens.Any(t => t.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
         var webhook = "";
+        var exportDir = "";
+        var keepDays = 30;
         for (var i = 0; i < tokens.Count - 1; i++)
         {
             if (tokens[i].Equals("--webhook", StringComparison.OrdinalIgnoreCase))
-            {
                 webhook = tokens[i + 1];
-                break;
-            }
+            else if (tokens[i].Equals("--export-dir", StringComparison.OrdinalIgnoreCase))
+                exportDir = tokens[i + 1];
+            else if (tokens[i].Equals("--export-keep", StringComparison.OrdinalIgnoreCase) && int.TryParse(tokens[i + 1], out var parsedKeep))
+                keepDays = Math.Clamp(parsedKeep, 1, 3650);
         }
 
-        return (includeTls, includeAudit, renewAcme, failOnWarn, webhook);
+        return (includeTls, includeAudit, renewAcme, failOnWarn, webhook, exportDir, keepDays);
     }
 
     public ScheduledAuditStatus Inspect(string taskName = DefaultTaskName) =>

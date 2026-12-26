@@ -115,7 +115,8 @@ public sealed partial class MainForm
         _fixFarmDrift.Text = "Fix drift across servers…"; _fixFarmDrift.Click += (_, _) => FixFarmDrift();
         _exportFarmCsv.Text = "Save list to a file…"; _exportFarmCsv.Click += (_, _) => ExportFarmCsv();
         var farmSaveItem = new ToolStripMenuItem("Save server list"); farmSaveItem.Click += (_, _) => SaveFarmServers();
-        var farmMoreBtn = CreateMoreToolsButton(farmSaveItem, _exportFarmCsv);
+        var farmPdfItem = new ToolStripMenuItem("Save Farm Compliance PDF Report…"); farmPdfItem.Click += (_, _) => ExportFarmPdf();
+        var farmMoreBtn = CreateMoreToolsButton(farmSaveItem, _exportFarmCsv, farmPdfItem);
         var farmServerBar = GridHelper.CreateActionFlowBar(
             DockStyle.Top,
             FlowDirection.LeftToRight,
@@ -438,6 +439,25 @@ public sealed partial class MainForm
         }
         File.WriteAllLines(dlg.FileName, lines);
         Notify($"Exported web-farm inventory to:\n{dlg.FileName}", "Export complete");
+    }
+
+    private void ExportFarmPdf()
+    {
+        if (_farmRows.Count == 0)
+        {
+            Notify("Click 'Check servers now' first, then export the Farm PDF.", "No server data yet");
+            return;
+        }
+        using var dlg = new SaveFileDialog
+        {
+            Title = "Save multi-server farm PDF compliance report",
+            Filter = "PDF Compliance Report (*.pdf)|*.pdf",
+            FileName = $"MICRO-ISS-Farm-Report-{DateTime.Now:yyyyMMdd-HHmm}.pdf"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        PdfReportService.ExportFarmReport(dlg.FileName, BuildSnapshotInput(), _farmRows, _detailedFindings);
+        Notify($"Exported farm compliance PDF to:\n{dlg.FileName}", "Farm PDF exported");
     }
 
     private void FixFarmDrift()

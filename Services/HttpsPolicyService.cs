@@ -18,8 +18,17 @@ public sealed partial class HttpsPolicyService
 {
     public const string HstsHeaderName = "Strict-Transport-Security";
     public const string HstsValue = "max-age=31536000";
+    public const string HstsPreloadValue = "max-age=31536000; includeSubDomains; preload";
     public const string RedirectRuleName = "MICRON redirect HTTP to HTTPS";
     public const string RedirectUrl = "https://{HTTP_HOST}/{R:1}";
+
+    private static readonly (string Name, string Value)[] RecommendedSecurityHeaders =
+    [
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "SAMEORIGIN"),
+        ("Referrer-Policy", "strict-origin-when-cross-origin"),
+        ("Content-Security-Policy", "frame-ancestors 'self'")
+    ];
 
     private static readonly JsonSerializerOptions RecordOptions = new() { WriteIndented = true };
     private static readonly UTF8Encoding Utf8NoBom = new(false);
@@ -348,6 +357,15 @@ public sealed partial class HttpsPolicyService
         if (options.AddRedirect && !HasRedirect(document))
             return "the HTTPS redirect rule is missing";
 
+        if (options.AddSecurityHeaders && !HasAllSecurityHeaders(document))
+            return "one or more recommended security headers are missing";
+
+        if (options.RemoveServerHeader && !HasRemoveServerHeader(document))
+            return "removeServerHeader=\"true\" is missing";
+
+        if (options.SecureHttpCookies && !HasSecureHttpCookies(document))
+            return "httpCookies httpOnlyCookies/requireSSL attributes are missing";
+
         return "";
     }
 
@@ -390,21 +408,29 @@ public sealed partial class HttpsPolicyService
 
         if (options.AddHsts)
         {
-            var httpProtocol = server.Element("httpProtocol") ?? Add(server, "httpProtocol");
-            var headers = httpProtocol.Element("customHeaders") ?? Add(httpProtocol, "customHeaders");
-            var header = headers.Elements("add")
-                .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), HstsHeaderName, StringComparison.OrdinalIgnoreCase));
+            var hstsVal = options.IncludeHstsSubDomainsAndPreload ? HstsPreloadValue : HstsValue;
+            UpsertCustomHeader(server, HstsHeaderName, hstsVal);
+        }
 
-            if (header is null)
-            {
-                headers.Add(new XElement("add",
-                    new XAttribute("name", HstsHeaderName),
-                    new XAttribute("value", HstsValue)));
-            }
-            else
-            {
-                header.SetAttributeValue("value", HstsValue);
-            }
+        if (options.AddSecurityHeaders)
+        {
+            foreach (var (name, val) in RecommendedSecurityHeaders)
+                UpsertCustomHeader(server, name, val);
+        }
+
+        if (options.RemoveServerHeader)
+        {
+            var security = server.Element("security") ?? Add(server, "security");
+            var filtering = security.Element("requestFiltering") ?? Add(security, "requestFiltering");
+            filtering.SetAttributeValue("removeServerHeader", "true");
+        }
+
+        if (options.SecureHttpCookies)
+        {
+            var systemWeb = root.Element("system.web") ?? Add(root, "system.web");
+            var httpCookies = systemWeb.Element("httpCookies") ?? Add(systemWeb, "httpCookies");
+            httpCookies.SetAttributeValue("httpOnlyCookies", "true");
+            httpCookies.SetAttributeValue("requireSSL", "true");
         }
 
         if (options.AddRedirect)
@@ -519,10 +545,62 @@ public sealed partial class HttpsPolicyService
         return element;
     }
 
+    private static void UpsertCustomHeader(XElement server, string name, string value)
+    {
+        var httpProtocol = server.Element("httpProtocol") ?? Add(server, "httpProtocol");
+        var headers = httpProtocol.Element("customHeaders") ?? Add(httpProtocol, "customHeaders");
+        var header = headers.Elements("add")
+            .FirstOrDefault(e => string.Equals((string?)e.Attribute("name"), name, StringComparison.OrdinalIgnoreCase));
+
+        if (header is null)
+        {
+            headers.Add(new XElement("add",
+                new XAttribute("name", name),
+                new XAttribute("value", value)));
+        }
+        else
+        {
+            header.SetAttributeValue("value", value);
+        }
+    }
+
     private static bool HasHsts(XDocument document) =>
         document.Descendants("customHeaders")
             .Elements("add")
             .Any(e => string.Equals((string?)e.Attribute("name"), HstsHeaderName, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasAllSecurityHeaders(XDocument document) =>
+        RecommendedSecurityHeaders.All(h =>
+            document.Descendants("customHeaders")
+                .Elements("add")
+                .Any(e => string.Equals((string?)e.Attribute("name"), h.Name, StringComparison.OrdinalIgnoreCase)));
+
+    private static bool HasRemoveServerHeader(XDocument document) =>
+        document.Descendants("requestFiltering")
+            .Any(e => string.Equals((string?)e.Attribute("removeServerHeader"), "true", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasSecureHttpCookies(XDocument document) =>
+        document.Descendants("httpCookies")
+            .Any(e =>
+                string.Equals((string?)e.Attribute("httpOnlyCookies"), "true", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals((string?)e.Attribute("requireSSL"), "true", StringComparison.OrdinalIgnoreCase));
+
+    public static TransportProtocolStatus ReadHttpTransportStatus(IRegistryStore? registry = null)
+    {
+        registry ??= new WindowsRegistryStore();
+        const string httpParams = @"SYSTEM\CurrentControlSet\Services\HTTP\Parameters";
+        var isWin11Or2022Plus = Environment.OSVersion.Version.Build >= 20348;
+
+        var h2 = ReadBoolReg(registry.GetValue(httpParams, "EnableHttp2"), defaultValue: true);
+        var h3 = ReadBoolReg(registry.GetValue(httpParams, "EnableHttp3"), defaultValue: isWin11Or2022Plus);
+        var altSvc = ReadBoolReg(registry.GetValue(httpParams, "EnableAltSvc"), defaultValue: isWin11Or2022Plus);
+
+        var summary = $"HTTP/2: {(h2 ? "Enabled" : "Disabled")} | HTTP/3 (QUIC): {(h3 ? "Enabled" : "Disabled/Not configured")} | Alt-Svc: {(altSvc ? "On" : "Off")}";
+        return new TransportProtocolStatus(h2, h3, altSvc, summary);
+    }
+
+    private static bool ReadBoolReg(object? raw, bool defaultValue) =>
+        raw is int i ? i != 0 : defaultValue;
 
     private static bool HasRedirect(XDocument document) =>
         document.Descendants("rule")
@@ -545,6 +623,13 @@ public sealed partial class HttpsPolicyService
                 : "All HTTP paths (including /.well-known/) will redirect to HTTPS.");
             parts.Add("The redirect needs the IIS URL Rewrite module; without it, IIS ignores the rule.");
         }
+
+        if (options.AddSecurityHeaders)
+            parts.Add("Security headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy, CSP frame-ancestors) will be written.");
+        if (options.RemoveServerHeader)
+            parts.Add("IIS Server header suppression (removeServerHeader=true) will be added.");
+        if (options.SecureHttpCookies)
+            parts.Add("ASP.NET httpCookies (httpOnlyCookies + requireSSL) will be enforced.");
 
         parts.Add("The current file is copied to the backup folder and read back before any write.");
         return string.Join(" ", parts);

@@ -43,6 +43,8 @@ public static class CliAuditRunner
         var failOnWarn = args.Any(a => a.Equals("--fail-on-warn", StringComparison.OrdinalIgnoreCase));
         var jsonStdout = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
         var exportPath = GetFlagValue(args, "--export");
+        var exportDir = GetFlagValue(args, "--export-dir");
+        var exportKeepDays = int.TryParse(GetFlagValue(args, "--export-keep"), out var parsedKeep) ? Math.Clamp(parsedKeep, 1, 3650) : 30;
         var farmArg = GetFlagValue(args, "--farm");
         var webhook = GetFlagValue(args, "--webhook");
         var windowOverride = int.TryParse(GetFlagValue(args, "--window"), out var parsedWin) ? parsedWin : (int?)null;
@@ -237,15 +239,17 @@ public static class CliAuditRunner
         var mappings = SslMappingReconciler.Reconcile(bindings, httpSys, iisInventoryAvailable: true);
         var hygiene = CertificateHygieneService.Analyze(certs, bindings, httpSys, DateTime.Now);
 
+        IReadOnlyList<FarmBindingRow> farmRows = Array.Empty<FarmBindingRow>();
         if (!string.IsNullOrWhiteSpace(farmArg))
         {
             var servers = FarmInventoryService.ParseServerList(farmArg);
             if (servers.Count > 0)
             {
-                var (farmRows, farmErrors) = new FarmInventoryService()
+                var (auditedFarmRows, farmErrors) = new FarmInventoryService()
                     .AuditServersAsync(servers, settings.RenewalWindowDays)
                     .GetAwaiter()
                     .GetResult();
+                farmRows = auditedFarmRows;
                 foreach (var err in farmErrors)
                 {
                     detailedFindings.Add(new HealthFinding
@@ -270,8 +274,9 @@ public static class CliAuditRunner
         }
 
         var findingStrings = detailedFindings.Select(f => $"[{f.Severity}] {f.Message}").ToList();
+        var baselineCurrent = new BaselineCurrentState(bindings, plainHttp, httpSys.Mappings, ccs);
 
-        if (!string.IsNullOrWhiteSpace(exportPath))
+        if (!string.IsNullOrWhiteSpace(exportPath) || !string.IsNullOrWhiteSpace(exportDir))
         {
             var snap = new ReportExportService.SnapshotInput(
                 DateTime.Now,
@@ -285,34 +290,51 @@ public static class CliAuditRunner
                 renewals,
                 findingStrings);
 
-            var ext = Path.GetExtension(exportPath).ToLowerInvariant();
-            if (ext == ".zip")
+            if (!string.IsNullOrWhiteSpace(exportPath))
             {
-                var bundle = DiagnosticsBundleService.Export(exportPath, snap, settings, extraWarnings: dataWarnings);
-                if (!bundle.Ok)
-                    Console.Error.WriteLine($"WARNING: Diagnostics bundle export failed: {bundle.Error}");
-            }
-            else if (ext == ".pdf")
-            {
-                PdfReportService.Export(
-                    exportPath,
-                    PdfReportService.BuildFullInput(snap, detailedFindings, patchResult, null, null));
-            }
-            else if (ext == ".json")
-            {
-                ReportExportService.ExportJson(exportPath, snap);
-            }
-            else if (ext == ".csv")
-            {
-                ReportExportService.ExportCsv(exportPath, snap);
-            }
-            else
-            {
-                ReportExportService.ExportHtml(exportPath, snap);
+                var ext = Path.GetExtension(exportPath).ToLowerInvariant();
+                if (ext == ".zip")
+                {
+                    var bundle = DiagnosticsBundleService.Export(exportPath, snap, settings, extraWarnings: dataWarnings);
+                    if (!bundle.Ok)
+                        Console.Error.WriteLine($"WARNING: Diagnostics bundle export failed: {bundle.Error}");
+                }
+                else if (ext == ".pdf")
+                {
+                    PdfReportService.Export(
+                        exportPath,
+                        PdfReportService.BuildFullInput(snap, detailedFindings, patchResult, null, null, baselineCurrent, farmRows));
+                }
+                else if (ext == ".json")
+                {
+                    ReportExportService.ExportJson(exportPath, snap);
+                }
+                else if (ext == ".csv")
+                {
+                    ReportExportService.ExportCsv(exportPath, snap);
+                }
+                else
+                {
+                    ReportExportService.ExportHtml(exportPath, snap);
+                }
+
+                if (!jsonStdout)
+                    Console.WriteLine($"Exported audit report: {exportPath}");
             }
 
-            if (!jsonStdout)
-                Console.WriteLine($"Exported audit report: {exportPath}");
+            if (!string.IsNullOrWhiteSpace(exportDir))
+            {
+                var archived = ArchiveDailyPdfReport(
+                    exportDir,
+                    exportKeepDays,
+                    snap,
+                    detailedFindings,
+                    patchResult,
+                    baselineCurrent,
+                    farmRows);
+                if (!jsonStdout)
+                    Console.WriteLine($"Archived daily PDF report: {archived}");
+            }
         }
 
         var dueRenewals = renewals.Count(r => r.Due == "Yes");
@@ -430,6 +452,47 @@ public static class CliAuditRunner
         }
     }
 
+    public static string ArchiveDailyPdfReport(
+        string folderPath,
+        int keepDays,
+        ReportExportService.SnapshotInput snap,
+        IReadOnlyList<HealthFinding> detailedFindings,
+        IisPatchCheckResult? patchResult,
+        BaselineCurrentState? baselineCurrent = null,
+        IReadOnlyList<FarmBindingRow>? farmRows = null)
+    {
+        var dir = Path.GetFullPath(folderPath.Trim());
+        Directory.CreateDirectory(dir);
+        var fileName = $"MICRO-ISS-Audit-{snap.MachineName}-{DateTime.Now:yyyyMMdd-HHmmss}.pdf";
+        var fullPath = Path.Combine(dir, fileName);
+
+        PdfReportService.Export(
+            fullPath,
+            PdfReportService.BuildFullInput(snap, detailedFindings, patchResult, null, null, baselineCurrent, farmRows));
+
+        if (keepDays > 0)
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-keepDays);
+            foreach (var oldFile in Directory.EnumerateFiles(dir, "MICRO-ISS-Audit-*.pdf"))
+            {
+                try
+                {
+                    if (!string.Equals(oldFile, fullPath, StringComparison.OrdinalIgnoreCase) &&
+                        File.GetLastWriteTimeUtc(oldFile) < cutoff)
+                    {
+                        File.Delete(oldFile);
+                    }
+                }
+                catch
+                {
+                    // Best-effort retention cleanup.
+                }
+            }
+        }
+
+        return fullPath;
+    }
+
     private static string? GetFlagValue(string[] args, string flag)
     {
         for (var i = 0; i < args.Length - 1; i++)
@@ -456,7 +519,9 @@ public static class CliAuditRunner
               --tls-audit       Audit TLS 1.0/1.1/1.2/1.3 & cipher strength per binding.
               --farm <servers>  Audit comma-separated servers in C# (Admin$/Registry/CryptoAPI).
               --webhook <url>   POST the audit summary as JSON to this URL.
-              --export <path>   Write .pdf, .json, .csv, .html, or full diagnostics .zip bundle.
+              --export <path>        Write .pdf, .json, .csv, .html, or full diagnostics .zip bundle.
+              --export-dir <folder>  Save timestamped daily PDF audit report into this folder.
+              --export-keep <days>   Retain daily PDFs in --export-dir for N days (default 30).
               --window <days>   Override renewal warning window (1-365 days).
               --fail-on-warn    Return exit code 2 on Warnings or due renewals too.
               --json            Write structured JSON audit summary to stdout.

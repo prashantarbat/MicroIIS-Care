@@ -20,10 +20,20 @@ public static class PdfReportService
         IReadOnlyList<PlainHttpEndpointRow>? CoverageRows = null,
         ScheduledAuditStatus? ScheduleStatus = null,
         IReadOnlyList<AcmeManagedEntry>? AcmeEntries = null,
-        IReadOnlyList<JournalEntry>? JournalEntries = null);
+        IReadOnlyList<JournalEntry>? JournalEntries = null,
+        BaselineDriftReport? BaselineDiff = null,
+        IReadOnlyList<FarmBindingRow>? FarmRows = null,
+        TransportProtocolStatus? TransportStatus = null);
 
     public static void Export(string path, ReportExportService.SnapshotInput snapshot) =>
         Export(path, BuildFullInput(snapshot, Array.Empty<HealthFinding>(), null, null, null));
+
+    public static void ExportFarmReport(
+        string path,
+        ReportExportService.SnapshotInput snapshot,
+        IReadOnlyList<FarmBindingRow> farmRows,
+        IReadOnlyList<HealthFinding>? detailedFindings = null) =>
+        Export(path, BuildFullInput(snapshot, detailedFindings ?? Array.Empty<HealthFinding>(), null, null, null, farmRows: farmRows));
 
     public static void Export(string path, PdfReportInput input)
     {
@@ -51,7 +61,9 @@ public static class PdfReportService
         IReadOnlyList<HealthFinding> detailedFindings,
         IisPatchCheckResult? patchResult,
         IReadOnlyList<CisBenchmarkItem>? cisItems,
-        IReadOnlyList<PlainHttpEndpointRow>? coverageRows)
+        IReadOnlyList<PlainHttpEndpointRow>? coverageRows,
+        BaselineCurrentState? baselineCurrent = null,
+        IReadOnlyList<FarmBindingRow>? farmRows = null)
     {
         IisPatchCheckResult? resolvedPatch = patchResult;
         if (resolvedPatch is null)
@@ -79,6 +91,33 @@ public static class PdfReportService
         try { journal = ChangeJournalService.Read(); }
         catch { journal = Array.Empty<JournalEntry>(); }
 
+        BaselineDriftReport? baselineDiff = null;
+        if (baselineCurrent is not null)
+        {
+            try
+            {
+                var baseSvc = new BaselineService();
+                var (savedSnap, _) = baseSvc.Load();
+                if (savedSnap is not null)
+                {
+                    baselineDiff = baseSvc.Compare(
+                        savedSnap,
+                        baselineCurrent.Bindings,
+                        baselineCurrent.HttpBindings,
+                        baselineCurrent.Mappings,
+                        baselineCurrent.Ccs);
+                }
+            }
+            catch
+            {
+                baselineDiff = null;
+            }
+        }
+
+        TransportProtocolStatus? transport = null;
+        try { transport = HttpsPolicyService.ReadHttpTransportStatus(); }
+        catch { transport = null; }
+
         return new PdfReportInput(
             snapshot,
             detailedFindings,
@@ -87,7 +126,10 @@ public static class PdfReportService
             coverageRows,
             sched,
             acme,
-            journal);
+            journal,
+            baselineDiff,
+            farmRows,
+            transport);
     }
 
     public static byte[] BuildPdfBytes(PdfReportInput input)
@@ -269,6 +311,32 @@ public static class PdfReportService
                 doc.Advance(3);
             }
 
+            if (input.TransportStatus is { } transport)
+            {
+                doc.DrawParagraph($"HTTP Transport: {transport.Summary}.", 9.0, PdfPalette.BodyText);
+                doc.Advance(3);
+            }
+
+            if (input.BaselineDiff is { } diff)
+            {
+                if (!diff.HasDrift)
+                {
+                    doc.DrawStatusNotice(PdfPalette.GreenBg, PdfPalette.GreenAccent, PdfPalette.GreenInk, diff.Summary);
+                }
+                else
+                {
+                    doc.DrawParagraph(diff.Summary, 9.0, PdfPalette.AmberInk);
+                    doc.Advance(3);
+                    var diffRows = diff.Rows.Take(20).Select(d => new PdfTableRow(
+                        [d.Category, d.Target, d.Change, d.Before, d.After],
+                        d.Change.Equals("Removed", StringComparison.OrdinalIgnoreCase) ? PdfTone.Bad : PdfTone.Warn)).ToList();
+                    doc.DrawTable(
+                        ["Scope", "Target", "Change", "Baseline", "Current"],
+                        [82, 130, 58, 126, 127],
+                        diffRows);
+                }
+            }
+
             if (exposedHttp.Count > 0)
             {
                 var httpRows = exposedHttp.Take(20).Select(h => new PdfTableRow(
@@ -323,6 +391,27 @@ public static class PdfReportService
                     [82, 95, 118, 56, 172],
                     jRows);
             }
+        }
+
+        if (input.FarmRows is { Count: > 0 })
+        {
+            doc.DrawSectionHeading("7. Multi-Server Farm Certificate & Drift Inventory");
+            var fRows = input.FarmRows.Take(35).Select(r => new PdfTableRow(
+                [
+                    r.ServerName,
+                    r.SiteName,
+                    string.IsNullOrWhiteSpace(r.HostName) ? r.BindingInformation : r.HostName,
+                    r.SslMode,
+                    string.IsNullOrWhiteSpace(r.CertificateThumbprint) ? "-" : r.CertificateThumbprint[..Math.Min(12, r.CertificateThumbprint.Length)] + "...",
+                    r.Consistency
+                ],
+                r.Consistency.StartsWith("DRIFT", StringComparison.OrdinalIgnoreCase) ? PdfTone.Bad
+                : r.Consistency.StartsWith("Present on", StringComparison.OrdinalIgnoreCase) ? PdfTone.Warn : PdfTone.Good)).ToList();
+
+            doc.DrawTable(
+                ["Server", "Website", "Host / Binding", "Mode", "Thumbprint", "Consistency"],
+                [75, 92, 118, 58, 72, 108],
+                fRows);
         }
 
         return doc.Build();
@@ -414,6 +503,9 @@ public static class PdfReportService
             FindingActionKind.OpenIisPatchCheck => (
                 "Known IIS / HTTP.sys security vulnerabilities are unpatched on this Windows build.",
                 "In MICRO-ISS-Manager: click the top 'IIS Security Patches' hero card -> 'Install / Force Patches' -> 'Install Missing IIS Fixes' (and restart if prompted)."),
+            FindingActionKind.RepairPrivateKeyAcl => (
+                "IIS / Application Pool accounts cannot read the certificate's private key file, causing TLS handshake failures.",
+                "In MICRO-ISS-Manager: double-click this finding (or open Certificate Details) -> click 'Grant IIS Key Read Access'."),
             _ => (
                 "This configuration diverges from recommended IIS HTTPS hygiene.",
                 string.IsNullOrWhiteSpace(f.ActionLabel)

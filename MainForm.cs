@@ -253,6 +253,11 @@ public sealed partial class MainForm : Form
         Controls.Add(sidebar);
         Controls.Add(topDivider);
         Controls.Add(top);
+        if (!IsAdministrator())
+        {
+            var adminNoticeBar = BuildReadOnlyAdminNoticeBar();
+            Controls.Add(adminNoticeBar);
+        }
         Controls.Add(_menuStrip);
         Controls.Add(statusDivider);
         Controls.Add(statusBar);
@@ -304,6 +309,36 @@ public sealed partial class MainForm : Form
         _status.Text = IsAdministrator()
             ? "Ready. You can make changes. MICRO saves a backup before every change."
             : "Ready to look only. Click 'Restart as admin' to make changes.";
+    }
+
+    private Panel BuildReadOnlyAdminNoticeBar()
+    {
+        var bar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            BackColor = Color.FromArgb(255, 251, 235),
+            Padding = new Padding(12, 4, 12, 4)
+        };
+        var msg = new Label
+        {
+            Text = "Read-Only Mode (Not Administrator) — Inspect websites, CVE patches, and export a PDF Fix Plan; unlock Admin Mode to apply changes.",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(146, 64, 14),
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+        };
+        var unlockBtn = new Button { Text = "Unlock Admin Mode", Dock = DockStyle.Right };
+        GridHelper.StylePrimaryButton(unlockBtn, minWidth: 155);
+        unlockBtn.Click += (_, _) => RelaunchAsAdministrator();
+        var pdfBtn = new Button { Text = "Save PDF Fix Plan…", Dock = DockStyle.Right };
+        GridHelper.StyleButton(pdfBtn, minWidth: 145);
+        pdfBtn.Click += (_, _) => ExportPdfReport();
+
+        bar.Controls.Add(msg);
+        bar.Controls.Add(pdfBtn);
+        bar.Controls.Add(unlockBtn);
+        return bar;
     }
 
     private static Button ConfigureTopButton(Button btn, string text, EventHandler onClick)
@@ -1547,7 +1582,9 @@ public sealed partial class MainForm : Form
                     _detailedFindings,
                     patchResult: null,
                     cisItems: null,
-                    _coverageRows);
+                    _coverageRows,
+                    new BaselineCurrentState(_bindingRows, _plainHttpRows, _rawMappings, _ccsLatest),
+                    _farmRows);
                 PdfReportService.Export(dlg.FileName, pdfInput);
 
                 var open = MessageBox.Show(
@@ -1865,12 +1902,14 @@ public sealed partial class MainForm : Form
             new("Check External Reachability (DNS / Firewall / TLS)…", "Diagnostics", "dns port 443 firewall nat external", OpenExternalReachabilityCheck),
             new("Clean Up ALL Expired Unused Certificates…", "Certificates", "cleanup purge expired archive cert", CleanAllExpiredUnusedCerts),
             new("Move Website Content Folder…", "Actions", "move migrate drive robocopy physical path", () => _ = MoveSelectedWebsiteContentAsync()),
+            new("Export Whole Website Snapshot (.zip)…", "Export", "snapshot backup clone zip website files manifest", () => _ = ExportSelectedWebsiteSnapshotAsync()),
             new("Apply Recommended Server Security Pack…", "Hardening", "tls schannel cis recommended pack", OpenServerSafetyPreset),
             new("CIS IIS 10 Hardening Checklist…", "Hardening", "cis benchmark applicationhost config", OpenCisChecklist),
             new("Harden TLS / Cipher Suites (SCHANNEL)…", "Hardening", "tls 1.2 1.3 cipher rc4 schannel", OpenTlsHardening),
             new("Automatic Daily Audits & ACME Auto-Renewal…", "Automation", "task scheduler cron renew-acme webhook", OpenScheduledAuditDialog),
             new("Saved Baseline & Drift…", "Diagnostics", "baseline drift snapshot compare", OpenBaselineDrift),
             new("View Change Journal…", "Audit", "journal log history audit sha256", ShowChangeJournal),
+            new("Fix All Safe Problems (Auto-Pilot)…", "Actions", "auto pilot batch fix all safe issues", OpenBatchFixWizard),
             new("Save Beautiful PDF Audit & Fix Report…", "Export", "pdf executive summary problems fix guide report", ExportPdfReport),
             new("Export Compliance Report / Diagnostics Bundle…", "Export", "pdf csv html json zip report bundle", ExportReport),
             new("Run System Readiness Check…", "Help", "readiness admin iis permissions", RunReadinessCheck),

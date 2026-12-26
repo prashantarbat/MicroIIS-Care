@@ -7,6 +7,7 @@ namespace MicronIISSSLManager;
 public sealed partial class MainForm
 {
     private readonly Label _dashboardHealth = new();
+    private readonly Label _dashboardScoreBadge = new();
     private readonly Label _homeStatusIcon = new();
     private readonly Label _dashboardBindings = new();
     private readonly Label _dashboardFindings = new();
@@ -170,13 +171,23 @@ public sealed partial class MainForm
         _dashboardHeroCta.TextAlign = ContentAlignment.MiddleCenter;
         _dashboardHeroCta.Click += (_, _) => _dashboardHeroAction?.Invoke();
 
+        _dashboardScoreBadge.AutoSize = true;
+        _dashboardScoreBadge.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        _dashboardScoreBadge.Padding = new Padding(10, 6, 10, 6);
+        _dashboardScoreBadge.Margin = new Padding(8, 4, 4, 4);
+        _dashboardScoreBadge.Anchor = AnchorStyles.Right;
+        _dashboardScoreBadge.Visible = false;
+
+        _bannerGrid.ColumnCount = 4;
         _bannerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, HealthIconColumnWidth));
         _bannerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _bannerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _bannerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _bannerGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _bannerGrid.Controls.Add(_homeStatusIcon, 0, 0);
         _bannerGrid.Controls.Add(_dashboardHealth, 1, 0);
-        _bannerGrid.Controls.Add(_dashboardHeroCta, 2, 0);
+        _bannerGrid.Controls.Add(_dashboardScoreBadge, 2, 0);
+        _bannerGrid.Controls.Add(_dashboardHeroCta, 3, 0);
         _bannerGrid.Resize += (_, _) => FitHealthText();
         _dashboardHealthBanner.Controls.Add(_bannerGrid);
         _dashboardHealthBanner.Controls.Add(_dashboardHealthAccent);
@@ -247,6 +258,11 @@ public sealed partial class MainForm
             "Create a shareable multi-page PDF showing your Health Score, CVE patches, problems found, and step-by-step fix instructions.",
             "Save PDF Report\u2026",
             ExportPdfReport));
+        workflows.Controls.Add(CreateDashboardWorkflow(
+            "8. Fix All Safe Problems Automatically",
+            "Scan private-key permissions, HTTP.sys mappings, plain HTTP redirects, expired certs, and safe CIS defaults in one guided run.",
+            "Auto-Pilot Fix\u2026",
+            OpenBatchFixWizard));
 
         // 1. MAIN FEATURE Hero Card: IIS Security Patches right at the front of Home
         _dashboardPatchCard.Dock = DockStyle.Top;
@@ -559,6 +575,8 @@ public sealed partial class MainForm
         {
             SetHealthBanner("All good — your websites look safe and working.", Color.FromArgb(22, 101, 52), Color.FromArgb(236, 253, 245), Color.FromArgb(22, 163, 74), "\u2713", "Test websites live", VerifyTlsAll);
         }
+
+        UpdateScoreBadge(criticalCount, warningCount, dueRenewals);
 
         RebuildWebsiteCards();
 
@@ -1115,6 +1133,71 @@ public sealed partial class MainForm
             _dashboardPatchStatus.MaximumSize.Width == available) return;
         _dashboardPatchDescription.MaximumSize = new Size(available, 0);
         _dashboardPatchStatus.MaximumSize = new Size(available, 0);
+    }
+
+    private int ComputeCurrentHealthScore()
+    {
+        var active = _detailedFindings.Where(f => !f.SuppressionActive).ToList();
+        var critical = active.Count(f => f.Severity.Equals("Critical", StringComparison.OrdinalIgnoreCase));
+        var warnings = active.Count(f => f.Severity.Equals("Warning", StringComparison.OrdinalIgnoreCase));
+        var missingPatches = _iisPatch.Check().MissingCount;
+        var dueRenewals = _renewalRows.Count(r => r.Due == "Yes");
+        var httpSysIssues = _mappingRows.Count(SslMappingReconciler.IsIssue);
+        return PdfReportService.ComputeHealthScore(critical, warnings, missingPatches, dueRenewals, httpSysIssues);
+    }
+
+    private void UpdateScoreBadge(int criticalCount, int warningCount, int dueRenewals)
+    {
+        if (!_hasCompletedDiscovery || (!_demoMode && (!_iisDiscoveryAvailable || _iisInstallationStatus == IisInstallationStatus.NotInstalled)))
+        {
+            _dashboardScoreBadge.Visible = false;
+            return;
+        }
+
+        var score = ComputeCurrentHealthScore();
+        _dashboardScoreBadge.Text = $"Health Score: {score}/100";
+        if (score >= 90)
+        {
+            _dashboardScoreBadge.BackColor = Color.FromArgb(220, 252, 231);
+            _dashboardScoreBadge.ForeColor = Color.FromArgb(22, 101, 52);
+        }
+        else if (score >= 65)
+        {
+            _dashboardScoreBadge.BackColor = Color.FromArgb(254, 243, 199);
+            _dashboardScoreBadge.ForeColor = Color.FromArgb(146, 64, 14);
+        }
+        else
+        {
+            _dashboardScoreBadge.BackColor = Color.FromArgb(254, 226, 226);
+            _dashboardScoreBadge.ForeColor = Color.FromArgb(153, 27, 27);
+        }
+        _dashboardScoreBadge.Visible = true;
+    }
+
+    private void OpenBatchFixWizard()
+    {
+        if (_demoMode)
+        {
+            Notify("Demo Mode is read-only. Exit Demo Mode to run Auto-Pilot Fix against your live IIS server.", "Demo Mode");
+            return;
+        }
+
+        IReadOnlyList<CisBenchmarkItem>? cisItems = null;
+        try { cisItems = _cisBenchmarks.Inspect(); } catch { /* best-effort */ }
+
+        using var dlg = new BatchFixWizardDialog(
+            IsAdministrator(),
+            _iis,
+            _backup,
+            _bindingRows,
+            _detailedFindings,
+            _certRows,
+            _coverageRows,
+            cisItems,
+            ComputeCurrentHealthScore());
+
+        if (dlg.ShowDialog(this) == DialogResult.OK || dlg.AnyChangeApplied)
+            RefreshData();
     }
 
     private void SetHealthBanner(string text, Color fore, Color back, Color accent, string icon, string? ctaText, Action? ctaAction)

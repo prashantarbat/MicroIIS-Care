@@ -30,7 +30,9 @@ public sealed record CertificateDetails(
     IReadOnlyList<string> ChainElements,
     string ChainSummary,
     IReadOnlyList<string> Warnings,
-    byte[]? RawCertificate = null);
+    byte[]? RawCertificate = null,
+    string PrivateKeyAclSummary = "",
+    bool PrivateKeyNeedsIisReadRepair = false);
 
 /// <summary>
 /// Extracts full diagnostic details (SANs, EKU, key algorithm/bit size, signature algorithm, and
@@ -159,6 +161,19 @@ public static class CertificateDetailService
         if (dns.Count == 0)
             warnings.Add("Certificate has no SAN DNS names or Common Name DNS entry.");
 
+        var aclSummary = "";
+        var needsAclRepair = false;
+        if (keyInspected && cert.HasPrivateKey && sourceLabel.StartsWith("LocalMachine", StringComparison.OrdinalIgnoreCase))
+        {
+            var acl = new PrivateKeyAclService().Inspect(cert);
+            aclSummary = acl.Summary;
+            if (!acl.IisReadable && !string.IsNullOrWhiteSpace(acl.KeyFilePath))
+            {
+                needsAclRepair = true;
+                warnings.Add($"Private key permissions do not grant read access to IIS_IUSRS/NETWORK SERVICE ({acl.Summary}). Sites using this cert may fail TLS handshakes.");
+            }
+        }
+
         return new CertificateDetails(
             sourceLabel,
             cert.Subject,
@@ -176,7 +191,9 @@ public static class CertificateDetailService
             chainElements,
             chainSummary,
             warnings,
-            cert.GetRawCertData());
+            cert.GetRawCertData(),
+            aclSummary,
+            needsAclRepair);
     }
 
     /// <summary>

@@ -82,6 +82,9 @@ public sealed class AcmeCertificateDialog : Form
         Text = "Use DNS-01 TXT validation instead of HTTP port 80 (required for *.wildcard certificates)",
         AutoSize = true
     };
+    private readonly ComboBox _dnsProviderCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Enabled = false };
+    private readonly TextBox _dnsTargetBox = new() { PlaceholderText = "Cloudflare Zone ID or Webhook URL (https://...)", Enabled = false };
+    private readonly TextBox _dnsTokenBox = new() { PlaceholderText = "API / Bearer token (stored encrypted with Windows DPAPI)", UseSystemPasswordChar = true, Enabled = false };
     private readonly ProgressBar _progressBar = new()
     {
         Style = ProgressBarStyle.Marquee,
@@ -253,6 +256,10 @@ public sealed class AcmeCertificateDialog : Form
         _customDirBox.Dock = DockStyle.Fill;
         _eabKidBox.Dock = DockStyle.Fill;
         _eabHmacBox.Dock = DockStyle.Fill;
+        _dnsTargetBox.Dock = DockStyle.Fill;
+        _dnsTokenBox.Dock = DockStyle.Fill;
+        _dnsProviderCombo.Items.AddRange(["Manual TXT Prompt", "Cloudflare DNS API v4", "Custom DNS Webhook (POST JSON)"]);
+        _dnsProviderCombo.SelectedIndex = 0;
         advGrid.Controls.Add(MakeFieldLabel("Custom Directory URL:"), 0, 0);
         advGrid.Controls.Add(_customDirBox, 1, 0);
         advGrid.Controls.Add(MakeFieldLabel("EAB Key ID:"), 0, 1);
@@ -260,7 +267,24 @@ public sealed class AcmeCertificateDialog : Form
         advGrid.Controls.Add(MakeFieldLabel("EAB HMAC Key:"), 0, 2);
         advGrid.Controls.Add(_eabHmacBox, 1, 2);
         advGrid.Controls.Add(_dns01Checkbox, 1, 3);
-        _dns01Checkbox.CheckedChanged += (_, _) => _testPort80Btn.Enabled = !_dns01Checkbox.Checked;
+        advGrid.Controls.Add(MakeFieldLabel("DNS-01 Provider:"), 0, 4);
+        advGrid.Controls.Add(_dnsProviderCombo, 1, 4);
+        advGrid.Controls.Add(MakeFieldLabel("Zone ID / Webhook:"), 0, 5);
+        advGrid.Controls.Add(_dnsTargetBox, 1, 5);
+        advGrid.Controls.Add(MakeFieldLabel("DNS API Token:"), 0, 6);
+        advGrid.Controls.Add(_dnsTokenBox, 1, 6);
+
+        void SyncDnsInputs()
+        {
+            var dnsOn = _dns01Checkbox.Checked;
+            _testPort80Btn.Enabled = !dnsOn;
+            _dnsProviderCombo.Enabled = dnsOn;
+            var autoDns = dnsOn && _dnsProviderCombo.SelectedIndex > 0;
+            _dnsTargetBox.Enabled = autoDns;
+            _dnsTokenBox.Enabled = autoDns;
+        }
+        _dns01Checkbox.CheckedChanged += (_, _) => SyncDnsInputs();
+        _dnsProviderCombo.SelectedIndexChanged += (_, _) => SyncDnsInputs();
         _advancedPanel.Controls.Add(advGrid);
 
         var noteBanner = new Label
@@ -722,6 +746,7 @@ public sealed class AcmeCertificateDialog : Form
 
         try
         {
+            var dnsKind = (AcmeDnsProviderKind)_dnsProviderCombo.SelectedIndex;
             var acme = new AcmeClientService();
             var req = new AcmeOrderRequest(
                 domains,
@@ -732,7 +757,10 @@ public sealed class AcmeCertificateDialog : Form
                 EabKeyId: _eabKidBox.Text.Trim(),
                 EabHmacKey: _eabHmacBox.Text.Trim(),
                 UseDns01: useDns01,
-                PromptDns01Txt: useDns01 ? PromptUserForDns01TxtAsync : null);
+                PromptDns01Txt: useDns01 && dnsKind == AcmeDnsProviderKind.Manual ? PromptUserForDns01TxtAsync : null,
+                DnsProviderKind: useDns01 ? dnsKind : AcmeDnsProviderKind.Manual,
+                DnsConfigTarget: _dnsTargetBox.Text.Trim(),
+                DnsApiToken: _dnsTokenBox.Text.Trim());
 
             var res = await acme.IssueAndInstallAsync(req, line =>
             {
@@ -786,6 +814,13 @@ public sealed class AcmeCertificateDialog : Form
 
             try
             {
+                var dnsSecretId = "";
+                if (req.UseDns01 && req.DnsProviderKind != AcmeDnsProviderKind.Manual && !string.IsNullOrWhiteSpace(req.DnsApiToken))
+                {
+                    dnsSecretId = $"dns-{Guid.NewGuid():N}";
+                    AcmeDnsProviderService.SaveProtectedSecret(dnsSecretId, req.DnsApiToken);
+                }
+
                 AcmeClientService.SaveManagedEntry(new AcmeManagedEntry(
                     SiteName: picked?.Binding?.SiteName ?? (picked?.Label ?? domains[0]),
                     SiteId: picked?.Binding?.SiteId ?? 0,
@@ -799,7 +834,10 @@ public sealed class AcmeCertificateDialog : Form
                     LastRenewedUtc: DateTimeOffset.UtcNow,
                     CustomDirectoryUrl: req.CustomDirectoryUrl,
                     EabKeyId: req.EabKeyId,
-                    UseDns01: req.UseDns01));
+                    UseDns01: req.UseDns01,
+                    DnsProviderKind: req.DnsProviderKind,
+                    DnsConfigTarget: req.DnsConfigTarget,
+                    DnsSecretId: dnsSecretId));
                 ReloadManagedGrid();
                 _logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] Saved renewal profile to acme-managed.json.{Environment.NewLine}");
             }

@@ -656,6 +656,37 @@ public sealed partial class MainForm
             });
         }
 
+        if (_iisDiscoveryAvailable)
+        {
+            var aclService = new PrivateKeyAclService();
+            var checkedThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var b in _bindingRows)
+            {
+                var thumb = IisService.Normalize(b.CertificateThumbprint);
+                if (thumb.Length == 0 || !checkedThumbprints.Add(thumb))
+                    continue;
+                using var cert = IisService.FindCertificate(thumb, b.CertificateStore);
+                if (cert is null || !cert.HasPrivateKey)
+                    continue;
+                var acl = aclService.Inspect(cert);
+                if (!acl.IisReadable && !string.IsNullOrWhiteSpace(acl.KeyFilePath))
+                {
+                    combined.Add(new HealthFinding
+                    {
+                        Severity = "Critical",
+                        Category = "Missing IIS Private Key Permission",
+                        Target = $"{b.SiteName} ({b.BindingInformation})",
+                        Message = $"Certificate {thumb} used by '{b.SiteName}' is missing IIS_IUSRS/NETWORK SERVICE read access on private key file '{Path.GetFileName(acl.KeyFilePath)}'. HTTPS handshakes may fail.",
+                        ActionLabel = "Grant IIS Read Permission",
+                        ActionKind = FindingActionKind.RepairPrivateKeyAcl,
+                        SiteName = b.SiteName,
+                        BindingInformation = b.BindingInformation,
+                        Thumbprint = thumb
+                    });
+                }
+            }
+        }
+
         var (suppressions, suppressionError) = _suppressionService.Load();
         FindingSuppressionService.Annotate(combined, suppressions, DateTime.UtcNow);
         if (suppressionError.Length > 0)
@@ -790,6 +821,19 @@ public sealed partial class MainForm
 
             case FindingActionKind.OpenIisPatchCheck:
                 OpenIisPatchCheck();
+                break;
+
+            case FindingActionKind.RepairPrivateKeyAcl:
+                if (!string.IsNullOrWhiteSpace(finding.Thumbprint))
+                {
+                    var (ok, msg) = PrivateKeyAclService.GrantIisReadAccessByThumbprint(finding.Thumbprint);
+                    MessageBox.Show(this, msg, ok ? "Private key permission granted" : "Permission update failed", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                    if (ok) RefreshData();
+                }
+                else
+                {
+                    _tabs.SelectedTab = _bindTab;
+                }
                 break;
 
             case FindingActionKind.ConfigureCcs:

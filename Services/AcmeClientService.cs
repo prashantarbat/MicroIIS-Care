@@ -18,7 +18,11 @@ public sealed record AcmeOrderRequest(
     string EabKeyId = "",
     string EabHmacKey = "",
     bool UseDns01 = false,
-    Func<string, string, CancellationToken, Task<bool>>? PromptDns01Txt = null);
+    Func<string, string, CancellationToken, Task<bool>>? PromptDns01Txt = null,
+    AcmeDnsProviderKind DnsProviderKind = AcmeDnsProviderKind.Manual,
+    string DnsConfigTarget = "",
+    string DnsApiToken = "",
+    int DnsPropagationWaitSeconds = 12);
 
 public sealed record AcmeOrderResult(
     bool Ok,
@@ -44,7 +48,10 @@ public sealed record AcmeManagedEntry(
     DateTimeOffset LastRenewedUtc,
     string CustomDirectoryUrl = "",
     string EabKeyId = "",
-    bool UseDns01 = false);
+    bool UseDns01 = false,
+    AcmeDnsProviderKind DnsProviderKind = AcmeDnsProviderKind.Manual,
+    string DnsConfigTarget = "",
+    string DnsSecretId = "");
 
 public sealed record AcmeBatchRenewResult(
     int CheckedCount,
@@ -263,17 +270,44 @@ public sealed partial class AcmeClientService
                     var txtValue = ComputeDns01TxtValue(token, ecPub);
                     Log($"DNS-01 TXT required: {recordName} = {txtValue}");
 
-                    if (request.PromptDns01Txt is null)
-                        return Fail($"DNS-01 requires confirming TXT record {recordName} = {txtValue}.", logs);
+                    if (request.DnsProviderKind != AcmeDnsProviderKind.Manual &&
+                        !string.IsNullOrWhiteSpace(request.DnsConfigTarget))
+                    {
+                        var dnsSvc = new AcmeDnsProviderService();
+                        var dnsCreate = await dnsSvc.PresentTxtAsync(
+                            request.DnsProviderKind,
+                            request.DnsConfigTarget,
+                            request.DnsApiToken,
+                            recordName,
+                            txtValue,
+                            cancellationToken);
+                        if (!dnsCreate.Ok)
+                            return Fail($"Automated DNS-01 update failed: {dnsCreate.Message}", logs);
 
-                    var confirmed = await request.PromptDns01Txt(recordName, txtValue, cancellationToken);
-                    if (!confirmed)
-                        return Fail("DNS-01 verification cancelled before TXT check.", logs);
+                        Log(dnsCreate.Message);
+                        var waitSec = Math.Clamp(request.DnsPropagationWaitSeconds, 1, 60);
+                        Log($"Waiting {waitSec}s for DNS TXT propagation...");
+                        await Task.Delay(TimeSpan.FromSeconds(waitSec), cancellationToken);
+
+                        createdChallengeFiles.Add($"__DNS_CLEANUP__:{(int)request.DnsProviderKind}|{request.DnsConfigTarget}|{request.DnsApiToken}|{recordName}|{txtValue}|{dnsCreate.RecordHandle}");
+                    }
+                    else
+                    {
+                        if (request.PromptDns01Txt is null)
+                            return Fail($"DNS-01 requires confirming TXT record {recordName} = {txtValue}.", logs);
+
+                        var confirmed = await request.PromptDns01Txt(recordName, txtValue, cancellationToken);
+                        if (!confirmed)
+                            return Fail("DNS-01 verification cancelled before TXT check.", logs);
+                    }
                 }
                 else
                 {
                     var keyAuth = ComputeHttp01KeyAuthorization(token, ecPub);
                     var writeResult = WriteHttp01ChallengeFile(siteRoot, token, keyAuth);
+                    var stagedWebConfig = AcmeDnsProviderService.StageTemporaryChallengeWebConfig(Path.GetDirectoryName(writeResult.ChallengeFilePath)!);
+                    if (stagedWebConfig is not null)
+                        createdChallengeFiles.Add(stagedWebConfig);
                     createdChallengeFiles.Add(writeResult.ChallengeFilePath);
                     if (writeResult.CreatedChallengeDir is not null)
                         createdDirectories.Add(writeResult.CreatedChallengeDir);
@@ -372,7 +406,21 @@ public sealed partial class AcmeClientService
         finally
         {
             foreach (var file in createdChallengeFiles)
+            {
+                if (file.StartsWith("__DNS_CLEANUP__:", StringComparison.Ordinal))
+                {
+                    var parts = file["__DNS_CLEANUP__:".Length..].Split('|');
+                    if (parts.Length >= 6 && int.TryParse(parts[0], out var kindVal))
+                    {
+                        new AcmeDnsProviderService()
+                            .CleanupTxtAsync((AcmeDnsProviderKind)kindVal, parts[1], parts[2], parts[3], parts[4], parts[5], CancellationToken.None)
+                            .GetAwaiter()
+                            .GetResult();
+                    }
+                    continue;
+                }
                 CleanupHttp01ChallengeFile(file);
+            }
 
             foreach (var dir in createdDirectories)
             {
@@ -850,10 +898,15 @@ public sealed partial class AcmeClientService
             log?.Invoke($"Renewing ACME certificate for {targetLabel}…");
 
             var worker = new AcmeClientService();
+            var dnsToken = "";
             if (entry.UseDns01)
             {
-                messages.Add($"Skipped {targetLabel}: DNS-01 entries require interactive DNS TXT updates.");
-                continue;
+                if (entry.DnsProviderKind == AcmeDnsProviderKind.Manual || string.IsNullOrWhiteSpace(entry.DnsConfigTarget))
+                {
+                    messages.Add($"Skipped {targetLabel}: Manual DNS-01 entries require interactive DNS TXT updates.");
+                    continue;
+                }
+                dnsToken = AcmeDnsProviderService.LoadProtectedSecret(entry.DnsSecretId) ?? "";
             }
 
             var result = await worker.IssueAndInstallAsync(
@@ -863,7 +916,11 @@ public sealed partial class AcmeClientService
                     entry.Email,
                     entry.UseStaging,
                     CustomDirectoryUrl: entry.CustomDirectoryUrl,
-                    EabKeyId: entry.EabKeyId),
+                    EabKeyId: entry.EabKeyId,
+                    UseDns01: entry.UseDns01,
+                    DnsProviderKind: entry.DnsProviderKind,
+                    DnsConfigTarget: entry.DnsConfigTarget,
+                    DnsApiToken: dnsToken),
                 onProgress: null,
                 cancellationToken);
 

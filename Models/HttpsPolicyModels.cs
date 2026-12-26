@@ -1,13 +1,27 @@
 namespace MicronIISSSLManager.Models;
 
 /// <summary>
-/// The changes a site's web.config can receive: an HSTS response header, a permanent HTTP-to-HTTPS
-/// redirect rule, or both. It is a flag record so the preview and the apply use the same choice.
+/// The changes a site's web.config can receive: HSTS (with optional subdomains/preload),
+/// a permanent HTTP-to-HTTPS redirect rule, modern security response headers, server header
+/// suppression, and secure cookie flags. It is a flag record so preview and apply stay aligned.
 /// </summary>
-public sealed record HttpsPolicyOptions(bool AddHsts, bool AddRedirect, bool AllowAcmeHttpChallenge = true)
+public sealed record HttpsPolicyOptions(
+    bool AddHsts,
+    bool AddRedirect,
+    bool AllowAcmeHttpChallenge = true,
+    bool IncludeHstsSubDomainsAndPreload = false,
+    bool AddSecurityHeaders = false,
+    bool RemoveServerHeader = false,
+    bool SecureHttpCookies = false)
 {
-    public bool Any => AddHsts || AddRedirect;
+    public bool Any => AddHsts || AddRedirect || AddSecurityHeaders || RemoveServerHeader || SecureHttpCookies;
 }
+
+public sealed record TransportProtocolStatus(
+    bool Http2Enabled,
+    bool Http3Enabled,
+    bool AltSvcEnabled,
+    string Summary);
 
 /// <summary>
 /// One site's web.config before a change: its path, the settings already present, and the exact

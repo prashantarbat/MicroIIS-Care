@@ -115,8 +115,10 @@ public sealed partial class MainForm
         _hardenTls.Text = "Harden TLS for the whole server…"; _hardenTls.Click += (_, _) => OpenTlsHardening();
         _removeBinding.Text = "Remove this address…"; _removeBinding.Click += (_, _) => RemoveSelectedBinding();
         var bindExportBtn = new Button { Text = "Export CSV…" }; bindExportBtn.Click += (_, _) => GridHelper.ExportGridToCsv(_bindings, this, $"Websites-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.csv");
+        var snapshotItem = new ToolStripMenuItem("Export Whole Website Snapshot (.zip)…");
+        snapshotItem.Click += async (_, _) => await ExportSelectedWebsiteSnapshotAsync();
         var bindMoreBtn = CreateMoreToolsButton(
-            _restartSite, _convertSslMode, _auditProtocols, _checkAllRevocation, _hardenTls, new ToolStripSeparator(), _removeBinding);
+            _restartSite, _convertSslMode, _auditProtocols, _checkAllRevocation, _hardenTls, snapshotItem, new ToolStripSeparator(), _removeBinding);
 
         var bindBar = GridHelper.CreateActionFlowBar(
             DockStyle.Bottom, FlowDirection.RightToLeft,
@@ -1432,6 +1434,58 @@ public sealed partial class MainForm
         {
             options.PfxPassword?.Dispose();
         }
+    }
+
+    private async Task ExportSelectedWebsiteSnapshotAsync()
+    {
+        var siteName = SelectedBinding()?.SiteName ?? (_bindingRows.Count > 0 ? _bindingRows[0].SiteName : null);
+        if (string.IsNullOrWhiteSpace(siteName))
+        {
+            Notify("Pick a website row first to package its portable snapshot.", "No website selected");
+            return;
+        }
+
+        var (ok, spec, err) = SiteSnapshotService.CaptureLiveSite(siteName);
+        if (!ok || spec is null)
+        {
+            Refuse(err, "Website snapshot unavailable");
+            return;
+        }
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = $"Save portable snapshot (.zip) — {spec.SiteName}",
+            Filter = "Portable Website Snapshot (*.zip)|*.zip",
+            FileName = $"MICRO-SiteSnapshot-{spec.SiteName}-{DateTime.Now:yyyyMMdd-HHmm}.zip"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        string? pfxPwd = null;
+        if (IsAdministrator() && Confirm("Include encrypted certificate .pfx copy?",
+                $"Also bundle exportable HTTPS certificate(s) for '{spec.SiteName}' protected by a password?\n\n" +
+                "Choose No to export site files, web.config, bindings, and SHA-256 inventory without private keys."))
+        {
+            using var pwdDlg = new SecurePasswordDialog(
+                "Protect Bundled PFX Certificates",
+                "Enter a password used to encrypt any bundled .pfx files inside the snapshot:");
+            if (pwdDlg.ShowDialog(this) == DialogResult.OK)
+                pfxPwd = PfxFile.Reveal(pwdDlg.Password);
+        }
+
+        _status.Text = $"Packaging portable snapshot for '{spec.SiteName}'…";
+        var res = await Task.Run(() => SiteSnapshotService.ExportPackage(spec, sfd.FileName, includeSiteFiles: true, certificatePfxPassword: pfxPwd));
+        if (IsDisposed) return;
+
+        if (!res.Ok)
+        {
+            MessageBox.Show(this, res.Error, "Snapshot export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _status.Text = "Website snapshot export failed.";
+            return;
+        }
+
+        _status.Text = res.Summary;
+        Notify(res.Summary, "Website snapshot saved");
     }
 
     private async void SyncSelectedHttpSysMapping()

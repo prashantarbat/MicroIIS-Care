@@ -16,7 +16,8 @@ public enum FindingActionKind
     OpenHttpCoverage = 9,
     HardenTls = 10,
     OpenCisChecklist = 11,
-    OpenIisPatchCheck = 12
+    OpenIisPatchCheck = 12,
+    RepairPrivateKeyAcl = 13
 }
 
 /// <summary>
@@ -65,4 +66,7 @@ public sealed class HealthFinding
 
     [Browsable(false)]
     public string HostName { get; init; } = "";
+
+    [Browsable(false)]
+    public string Thumbprint { get; init; } = "";
 }

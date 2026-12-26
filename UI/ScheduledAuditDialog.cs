@@ -21,6 +21,8 @@ public sealed class ScheduledAuditDialog : Form
     private readonly CheckBox _failWarn = new() { Text = "Flag expiring certificates & warnings (--fail-on-warn)", Checked = true, AutoSize = true };
     private readonly TextBox _webhook = new() { Width = 360, PlaceholderText = "Optional Teams/Slack/HTTP webhook URL (https://...)" };
     private readonly Button _testWebhookBtn = new() { Text = "Send Test Alert" };
+    private readonly TextBox _pdfArchiveDir = new() { Width = 290, PlaceholderText = @"Optional folder to auto-save daily PDFs (e.g. C:\Reports)" };
+    private readonly NumericUpDown _pdfKeepDays = new() { Minimum = 1, Maximum = 3650, Value = 30, Width = 62 };
 
     public ScheduledAuditDialog(bool isAdministrator)
     {
@@ -87,6 +89,21 @@ public sealed class ScheduledAuditDialog : Form
         webhookRow.Controls.Add(_testWebhookBtn);
         AddRow(layout, 5, "Alert URL:", webhookRow);
 
+        var browsePdfDir = new Button { Text = "Browse…" };
+        GridHelper.StyleButton(browsePdfDir, minWidth: 85);
+        browsePdfDir.Click += (_, _) =>
+        {
+            using var fbd = new FolderBrowserDialog { Description = "Choose folder for daily PDF audit reports" };
+            if (fbd.ShowDialog(this) == DialogResult.OK)
+                _pdfArchiveDir.Text = fbd.SelectedPath;
+        };
+        var pdfRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        pdfRow.Controls.Add(_pdfArchiveDir);
+        pdfRow.Controls.Add(browsePdfDir);
+        pdfRow.Controls.Add(new Label { Text = "Keep days:", AutoSize = true, Margin = new Padding(8, 6, 4, 0) });
+        pdfRow.Controls.Add(_pdfKeepDays);
+        AddRow(layout, 6, "Daily PDF archive:", pdfRow);
+
         var saveBtn = new Button { Text = "Turn On / Update Schedule", Enabled = _isAdmin };
         var removeBtn = new Button { Text = "Turn Off Schedule", Enabled = _isAdmin };
         var closeBtn = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
@@ -97,7 +114,7 @@ public sealed class ScheduledAuditDialog : Form
         removeBtn.Click += (_, _) => OnRemove();
 
         var bottom = GridHelper.CreateActionFlowBar(DockStyle.Bottom, FlowDirection.RightToLeft, closeBtn, saveBtn, removeBtn);
-        layout.Controls.Add(bottom, 0, 6);
+        layout.Controls.Add(bottom, 0, 7);
         layout.SetColumnSpan(bottom, 2);
 
         Controls.Add(layout);
@@ -131,6 +148,8 @@ public sealed class ScheduledAuditDialog : Form
             _renewAcme.Checked = parsed.AutoRenewAcme;
             _failWarn.Checked = parsed.FailOnWarning;
             _webhook.Text = parsed.WebhookUrl;
+            _pdfArchiveDir.Text = parsed.ExportPdfDirectory;
+            _pdfKeepDays.Value = Math.Clamp(parsed.ExportKeepDays, 1, 3650);
         }
     }
 
@@ -175,7 +194,9 @@ public sealed class ScheduledAuditDialog : Form
             IncludeTlsAudit: _tlsAudit.Checked,
             FailOnWarning: _failWarn.Checked,
             WebhookUrl: _webhook.Text,
-            AutoRenewAcme: _renewAcme.Checked);
+            AutoRenewAcme: _renewAcme.Checked,
+            ExportPdfDirectory: _pdfArchiveDir.Text.Trim(),
+            ExportKeepDays: (int)_pdfKeepDays.Value);
 
         var (ok, err) = _service.Save(config);
         if (!ok)

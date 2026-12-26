@@ -24,12 +24,21 @@ public sealed record PatchInstallResult(
     IReadOnlyList<string> InstalledTitles,
     string Error);
 
+public sealed record WindowsUpdateHistoryEntry(
+    DateTime DateLocal,
+    string Title,
+    string Operation,
+    string Result,
+    string HResultHex,
+    string SupportUrl);
+
 internal interface IWindowsUpdateSession
 {
     IReadOnlyList<WindowsUpdateCandidate> SearchPendingUpdates();
     (int ResultCode, bool RebootRequired, string Error) DownloadAndInstall(
         IReadOnlyList<WindowsUpdateCandidate> candidates,
         IProgress<string>? progress);
+    IReadOnlyList<WindowsUpdateHistoryEntry> QueryHistory(int maxEntries) => Array.Empty<WindowsUpdateHistoryEntry>();
 }
 
 /// <summary>
@@ -334,6 +343,97 @@ public sealed partial class WindowsUpdatePatchInstaller
         }
     }
 
+    public IReadOnlyList<WindowsUpdateHistoryEntry> GetUpdateHistory(int maxEntries = 25)
+    {
+        try
+        {
+            return _session.QueryHistory(Math.Clamp(maxEntries, 1, 100));
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or MissingMethodException or UnauthorizedAccessException)
+        {
+            return
+            [
+                new WindowsUpdateHistoryEntry(
+                    DateTime.Now,
+                    "Could not read Windows Update history",
+                    "Query",
+                    ex.Message,
+                    "",
+                    "")
+            ];
+        }
+    }
+
+    public static IReadOnlyList<string> FindMatchingMsuFiles(
+        string folderPath,
+        IReadOnlyList<string> targetKbs,
+        bool fallbackToAllIfNoKbMatch = true)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            return Array.Empty<string>();
+
+        var allMsu = Directory.EnumerateFiles(folderPath, "*.msu", SearchOption.TopDirectoryOnly)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (allMsu.Count == 0 || targetKbs.Count == 0)
+            return fallbackToAllIfNoKbMatch ? allMsu : Array.Empty<string>();
+
+        var matched = allMsu
+            .Where(path =>
+            {
+                var name = Path.GetFileName(path);
+                return targetKbs.Any(kb => name.Contains(kb, StringComparison.OrdinalIgnoreCase));
+            })
+            .ToList();
+
+        return matched.Count > 0 ? matched : (fallbackToAllIfNoKbMatch ? allMsu : Array.Empty<string>());
+    }
+
+    public async Task<PatchInstallResult> InstallMsuBatchAsync(
+        IReadOnlyList<string> msuFiles,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_isAdmin())
+        {
+            return new PatchInstallResult(
+                false, false, 0, 0, 0,
+                "Administrator permission is needed to install offline update packages (.msu).",
+                Array.Empty<string>(),
+                "Run MICRO-ISS-Manager as Administrator first.");
+        }
+
+        var files = msuFiles.Where(f => !string.IsNullOrWhiteSpace(f) && File.Exists(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (files.Count == 0)
+            return new PatchInstallResult(false, false, 0, 0, 0, "No .msu files were found to install.", Array.Empty<string>(), "No .msu files.");
+
+        var installed = new List<string>();
+        var anyReboot = false;
+        var errors = new List<string>();
+
+        for (var i = 0; i < files.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var file = files[i];
+            progress?.Report($"Installing offline package {i + 1} of {files.Count}: {Path.GetFileName(file)}…");
+
+            var single = await InstallOfflineMsuAsync(file, cancellationToken).ConfigureAwait(false);
+            anyReboot |= single.NeedsRestart;
+            if (single.Ok)
+                installed.AddRange(single.InstalledTitles);
+            else if (!string.IsNullOrWhiteSpace(single.Error))
+                errors.Add(single.Error);
+        }
+
+        var ok = installed.Count > 0 && errors.Count == 0;
+        var summary = errors.Count == 0
+            ? $"Processed {installed.Count} offline .msu package(s) cleanly." + (anyReboot ? " Restart Windows to complete." : "")
+            : $"Installed {installed.Count} of {files.Count} package(s); {errors.Count} issue(s): {string.Join(" | ", errors.Take(3))}";
+
+        return new PatchInstallResult(ok, anyReboot, files.Count, files.Count, installed.Count, summary, installed, string.Join("; ", errors));
+    }
+
     internal static (bool Ok, bool NeedsRestart, string Message) InterpretWusaExitCode(int exitCode, string fileName) =>
         exitCode switch
         {
@@ -437,6 +537,51 @@ internal sealed class ComWindowsUpdateSession : IWindowsUpdateSession
         var installCode = Convert.ToInt32(GetProp(installResult, "ResultCode"));
         var reboot = Convert.ToBoolean(GetProp(installResult, "RebootRequired"));
         return (installCode, reboot, "");
+    }
+
+    public IReadOnlyList<WindowsUpdateHistoryEntry> QueryHistory(int maxEntries)
+    {
+        var sessionType = Type.GetTypeFromProgID("Microsoft.Update.Session")
+                          ?? throw new InvalidOperationException("Microsoft.Update.Session COM interface is not available.");
+        var session = Activator.CreateInstance(sessionType)
+                      ?? throw new InvalidOperationException("Could not create Microsoft.Update.Session.");
+
+        var searcher = Invoke(session, "CreateUpdateSearcher");
+        var total = Convert.ToInt32(Invoke(searcher, "GetTotalHistoryCount"));
+        if (total <= 0)
+            return Array.Empty<WindowsUpdateHistoryEntry>();
+
+        var take = Math.Min(total, Math.Max(1, maxEntries));
+        var history = Invoke(searcher, "QueryHistory", 0, take);
+        var count = Convert.ToInt32(GetProp(history, "Count"));
+
+        var list = new List<WindowsUpdateHistoryEntry>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var entry = GetProp(history, "Item", i);
+            var dateObj = GetProp(entry, "Date");
+            var dateLocal = dateObj is DateTime dt ? dt.ToLocalTime() : DateTime.Now;
+            var title = Convert.ToString(GetProp(entry, "Title")) ?? "Windows Update";
+            var opCode = Convert.ToInt32(GetProp(entry, "Operation"));
+            var resCode = Convert.ToInt32(GetProp(entry, "ResultCode"));
+            var hResult = Convert.ToInt32(GetProp(entry, "HResult"));
+            var supportUrl = "";
+            try { supportUrl = Convert.ToString(GetProp(entry, "SupportUrl")) ?? ""; } catch { /* optional COM property */ }
+
+            var opText = opCode switch { 1 => "Install", 2 => "Uninstall", _ => $"Op {opCode}" };
+            var resText = resCode switch
+            {
+                0 => "Not Started",
+                1 => "In Progress",
+                2 => "Succeeded",
+                3 => "Succeeded With Errors",
+                4 => "Failed",
+                5 => "Aborted",
+                _ => $"Code {resCode}"
+            };
+            list.Add(new WindowsUpdateHistoryEntry(dateLocal, title, opText, resText, $"0x{hResult:X8}", supportUrl));
+        }
+        return list;
     }
 
     private static object Invoke(object target, string method, params object[] args) =>

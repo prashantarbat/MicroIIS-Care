@@ -18,6 +18,7 @@ public sealed class HttpsPolicyDialog : Form
     private readonly Action<string, string, string, bool, string> _journal;
     private readonly Label _state = new();
     private readonly CheckBox _hsts = new() { Text = "Add HSTS header", AutoSize = true, Checked = true };
+    private readonly CheckBox _hstsPreload = new() { Text = "IncludeSubDomains + preload", AutoSize = true };
     private readonly CheckBox _redirect = new() { Text = "Redirect HTTP to HTTPS", AutoSize = true, Checked = true };
     private readonly CheckBox _allowAcmeChallenge = new()
     {
@@ -25,6 +26,14 @@ public sealed class HttpsPolicyDialog : Form
         AutoSize = true,
         Checked = true
     };
+    private readonly CheckBox _secHeaders = new()
+    {
+        Text = "Security headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy, CSP)",
+        AutoSize = true
+    };
+    private readonly CheckBox _removeServerHeader = new() { Text = "Hide IIS Server header", AutoSize = true };
+    private readonly CheckBox _secureCookies = new() { Text = "Secure cookies (HttpOnly + Secure)", AutoSize = true };
+    private readonly CheckBox _canaryConfirm = new() { Text = "60s auto-undo canary timer", AutoSize = true };
     private readonly TextBox _preview = new()
     {
         Multiline = true,
@@ -70,16 +79,25 @@ public sealed class HttpsPolicyDialog : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
             Padding = new Padding(8, 6, 8, 4),
             BackColor = Color.White
         };
-        _hsts.CheckedChanged += (_, _) => UpdatePreview();
+        _hsts.CheckedChanged += (_, _) =>
+        {
+            _hstsPreload.Enabled = _hsts.Checked;
+            UpdatePreview();
+        };
+        _hstsPreload.CheckedChanged += (_, _) => UpdatePreview();
         _redirect.CheckedChanged += (_, _) =>
         {
             _allowAcmeChallenge.Enabled = _redirect.Checked;
             UpdatePreview();
         };
         _allowAcmeChallenge.CheckedChanged += (_, _) => UpdatePreview();
+        _secHeaders.CheckedChanged += (_, _) => UpdatePreview();
+        _removeServerHeader.CheckedChanged += (_, _) => UpdatePreview();
+        _secureCookies.CheckedChanged += (_, _) => UpdatePreview();
         options.Controls.Add(new Label
         {
             Text = "Changes:",
@@ -87,8 +105,24 @@ public sealed class HttpsPolicyDialog : Form
             Margin = new Padding(0, 6, 8, 6)
         });
         options.Controls.Add(_hsts);
+        options.Controls.Add(_hstsPreload);
         options.Controls.Add(_redirect);
         options.Controls.Add(_allowAcmeChallenge);
+        options.Controls.Add(_secHeaders);
+        options.Controls.Add(_removeServerHeader);
+        options.Controls.Add(_secureCookies);
+        options.Controls.Add(_canaryConfirm);
+
+        var transport = HttpsPolicyService.ReadHttpTransportStatus();
+        var transportBar = new Label
+        {
+            Text = $"Server HTTP Transport — {transport.Summary}",
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Padding = new Padding(10, 4, 10, 4),
+            ForeColor = Color.FromArgb(71, 85, 105),
+            BackColor = Color.FromArgb(248, 250, 252)
+        };
 
         var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
         _apply.Enabled = isAdministrator;
@@ -101,6 +135,7 @@ public sealed class HttpsPolicyDialog : Form
 
         Controls.Add(_preview);
         Controls.Add(options);
+        Controls.Add(transportBar);
         Controls.Add(banner);
         Controls.Add(bottom);
         CancelButton = close;
@@ -108,7 +143,14 @@ public sealed class HttpsPolicyDialog : Form
         UpdatePreview();
     }
 
-    private HttpsPolicyOptions Options => new(_hsts.Checked, _redirect.Checked, _allowAcmeChallenge.Checked);
+    private HttpsPolicyOptions Options => new(
+        _hsts.Checked,
+        _redirect.Checked,
+        _allowAcmeChallenge.Checked,
+        _hstsPreload.Checked,
+        _secHeaders.Checked,
+        _removeServerHeader.Checked,
+        _secureCookies.Checked);
 
     private void UpdatePreview()
     {
@@ -181,7 +223,33 @@ public sealed class HttpsPolicyDialog : Form
         _lastBackup = result.Backup;
         _undoLast.Enabled = _lastBackup is not null;
         _restartSite.Enabled = _isAdministrator;
-        MessageBox.Show(this, result.Detail, "web.config updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+        if (_canaryConfirm.Checked && _lastBackup is not null)
+        {
+            using var canary = new CanaryRollbackDialog(
+                $"Updated web.config for '{_siteName}'. Test your website in a browser now.",
+                () =>
+                {
+                    var restore = _service.Restore(_lastBackup);
+                    _journal("HSTS / policy canary auto-undo", _siteName, restore.Ok ? restore.Detail : restore.Error, restore.Ok, "Automatic canary rollback.");
+                    return Task.FromResult((restore.Ok, restore.Ok ? restore.Detail : restore.Error));
+                });
+            canary.ShowDialog(this);
+            if (canary.RolledBack)
+            {
+                _lastBackup = null;
+                _undoLast.Enabled = false;
+                Changed = false;
+                MessageBox.Show(this, canary.OutcomeMessage, "Canary auto-rollback completed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdatePreview();
+                return;
+            }
+        }
+        else
+        {
+            MessageBox.Show(this, result.Detail, "web.config updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
         UpdatePreview();
     }
 
